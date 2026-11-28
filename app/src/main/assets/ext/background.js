@@ -12,7 +12,9 @@ fetch(browser.runtime.getURL("blocklist.txt"))
   });
 
 function blocked(host) {
-  let h = host.toLowerCase();
+  let h = host.toLowerCase().replace(/\.$/, "");
+  if (h === "google.com" || h.endsWith(".google.com") ||
+      h === "youtube.com" || h.endsWith(".youtube.com")) return false;
   for (;;) {
     if (hosts.has(h)) return true;
     const i = h.indexOf(".");

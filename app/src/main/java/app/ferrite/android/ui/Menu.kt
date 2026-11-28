@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Masks
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -65,33 +67,51 @@ fun MenuSheet(browser: Browser, onDismiss: () -> Unit, onScreen: (Screen) -> Uni
     val st = tab?.page?.state?.value
     val web = tab != null && tab.internal == null && tab.page != null
     val bookmarks by browser.library.bookmarks.collectAsState()
-    val starred = web && bookmarks.any { it.url == tab?.url }
+    val private = browser.privateMode
+    val hasPage = web || tab?.markdown?.document != null
+    val starred = hasPage && bookmarks.any { it.url == tab.url }
     val other = if (tab?.engine == "firefox") "Chromium" else "Firefox"
 
-    val items = listOf(
+    val items = listOfNotNull(
+        MenuItem(Icons.Default.Masks, "Privacy mode", enabled = !browser.leavingPrivacy, on = private) {
+            browser.togglePrivacy()
+            onDismiss()
+        },
+        if (private) MenuItem(Icons.Default.RestartAlt, "New identity", enabled = !browser.leavingPrivacy) {
+            browser.newIdentity()
+            onDismiss()
+        } else null,
         MenuItem(Icons.AutoMirrored.Filled.ArrowBack, "Back", enabled = st?.canBack == true && web) { tab?.page?.back(); onDismiss() },
         MenuItem(Icons.AutoMirrored.Filled.ArrowForward, "Forward", enabled = st?.canForward == true && web) { tab?.page?.forward(); onDismiss() },
-        MenuItem(Icons.Default.Refresh, "Reload", enabled = web) { tab?.page?.reload(); onDismiss() },
+        MenuItem(Icons.Default.Refresh, "Reload", enabled = hasPage) {
+            if (tab?.markdown != null) browser.navigate(tab, tab.url, markdown = true) else tab?.page?.reload()
+            onDismiss()
+        },
         MenuItem(Icons.Default.Add, "New tab") { browser.newTab(null); onDismiss() },
-        MenuItem(if (starred) Icons.Default.Star else Icons.Default.StarBorder, if (starred) "Saved" else "Bookmark", enabled = web, on = starred) {
+        MenuItem(if (starred) Icons.Default.Star else Icons.Default.StarBorder, if (starred) "Saved" else "Bookmark", enabled = hasPage, on = starred) {
             tab?.let { browser.library.toggleBookmark(it.url, it.title) }
         },
         MenuItem(Icons.Default.Bookmarks, "Bookmarks") { onScreen(Screen.Bookmarks) },
-        MenuItem(Icons.Default.History, "History") { onScreen(Screen.History) },
-        MenuItem(Icons.Default.Download, "Downloads") {
+        MenuItem(Icons.Default.History, "History", enabled = !private) { onScreen(Screen.History) },
+        MenuItem(Icons.Default.Download, "Downloads", enabled = !private) {
             runCatching { ctx.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
             onDismiss()
         },
         MenuItem(Icons.Default.FindInPage, "Find", enabled = web) { onFind() },
-        MenuItem(Icons.Default.Share, "Share", enabled = web) {
+        MenuItem(Icons.Default.Share, "Share", enabled = hasPage) {
             tab?.let {
                 ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, it.title).putExtra(Intent.EXTRA_TEXT, it.url), null))
             }
             onDismiss()
         },
-        MenuItem(Icons.Default.AutoAwesome, "Agent") { onAgent() },
-        MenuItem(Icons.Default.Computer, "Desktop site", on = settings.desktopMode) { browser.setDesktopMode(!settings.desktopMode) },
-        MenuItem(Icons.Default.SwapHoriz, "Use $other", enabled = tab != null) { tab?.let { browser.switchEngine(it) }; onDismiss() },
+        MenuItem(Icons.Default.AutoAwesome, "Agent", enabled = !private || settings.privacyAgent) { onAgent() },
+        MenuItem(Icons.Default.Computer, "Desktop site", enabled = !private, on = !private && settings.desktopMode) { browser.setDesktopMode(!settings.desktopMode) },
+        if (!private || browser.canUsePrivateChromium) {
+            MenuItem(Icons.Default.SwapHoriz, "Use $other", enabled = tab != null && tab.markdown == null) {
+                tab?.let { browser.switchEngine(it) }
+                onDismiss()
+            }
+        } else null,
         MenuItem(Icons.Default.Palette, "Themes") { onScreen(Screen.Themes) },
         MenuItem(Icons.Default.Settings, "Settings") { onScreen(Screen.Settings) },
     )

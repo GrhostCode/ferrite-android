@@ -28,6 +28,9 @@ data class Settings(
     val agentModel: String = "claude-opus-5-5",
     val agentBaseUrl: String = "",
     val agentMaxTurns: Int = 40,
+    val privacyRandomEngine: Boolean = true,
+    val privacyTor: Boolean = false,
+    val privacyAgent: Boolean = false,
     val autoUpdate: Boolean = true,
     val autoInstall: Boolean = true,
 ) {
@@ -49,6 +52,11 @@ data class Settings(
             put("base_url", agentBaseUrl)
             put("max_turns", agentMaxTurns)
         })
+        put("privacy", (optJSONObject("privacy") ?: JSONObject()).apply {
+            put("random_engine", privacyRandomEngine)
+            put("tor", privacyTor)
+            put("agent", privacyAgent)
+        })
         put("updates", JSONObject().put("auto_check", autoUpdate).put("auto_install", autoInstall))
     }
 
@@ -56,6 +64,7 @@ data class Settings(
         fun fromJson(o: JSONObject): Settings {
             val d = Settings()
             val a = o.optJSONObject("agent") ?: JSONObject()
+            val p = o.optJSONObject("privacy") ?: JSONObject()
             val u = o.optJSONObject("updates") ?: JSONObject()
             val rules = o.optJSONArray("engine_rules")?.let { arr ->
                 (0 until arr.length()).mapNotNull { i ->
@@ -76,6 +85,9 @@ data class Settings(
                 agentModel = a.optString("model", d.agentModel),
                 agentBaseUrl = a.optString("base_url", d.agentBaseUrl),
                 agentMaxTurns = a.optInt("max_turns", d.agentMaxTurns).coerceIn(1, 200),
+                privacyRandomEngine = p.optBoolean("random_engine", d.privacyRandomEngine),
+                privacyTor = p.optBoolean("tor", d.privacyTor),
+                privacyAgent = p.optBoolean("agent", d.privacyAgent),
                 autoUpdate = u.optBoolean("auto_check", d.autoUpdate),
                 autoInstall = u.optBoolean("auto_install", d.autoInstall),
             )

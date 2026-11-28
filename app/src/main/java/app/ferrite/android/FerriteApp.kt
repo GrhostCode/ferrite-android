@@ -6,6 +6,7 @@ import app.ferrite.android.data.Secrets
 import app.ferrite.android.data.SettingsStore
 import app.ferrite.android.engine.AdBlock
 import app.ferrite.android.update.Updater
+import app.ferrite.android.privacy.PrivateIdentity
 
 class FerriteApp : Application() {
     lateinit var settings: SettingsStore
@@ -19,6 +20,7 @@ class FerriteApp : Application() {
         super.onCreate()
         // GeckoView runs some of its own processes with this Application class; keep them light.
         if (!isMainProcess()) return
+        PrivateIdentity.cleanStaleProfiles()
         settings = SettingsStore(this)
         library = Library(this)
         secrets = Secrets(this)

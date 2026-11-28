@@ -49,9 +49,12 @@ Debug builds are debuggable, so `adb shell run-as app.ferrite.android.debug` can
 |---|---|
 | `FerriteApp.kt` | Application: settings, library, secrets, ad-block list, starts the updater (main process only; Gecko has child processes) |
 | `MainActivity.kt` | Compose host and `Platform` impl: file pickers, permissions, DownloadManager, external intents, auto-install on `onStop` |
-| `browser/Browser.kt` | Tabs, navigation, engine switching, session save/restore, popups, page prompts; implements `AgentBrowser` |
+| `browser/Browser.kt` | Tabs, navigation, engine switching, session save/restore, private tab sets, popups, page prompts and `AgentBrowser` access |
 | `browser/Urls.kt` | Omnibox input → URL (same rules as desktop), host display, search engines |
 | `engine/EngineTab.kt` | `EngineTab` base, `TabHost` callbacks, `PagePrompt`, `AdBlock` |
+| `browser/Markdown.kt`, `engine/MarkdownSurface.kt` | Markdown intent/URL matching, document loading, CommonMark rendering and a script-free reader |
+| `privacy/PrivateIdentity.kt`, `privacy/PrivacyNetwork.kt` | Temporary engine profiles, tracking parameter removal, Tor bootstrap and process-wide engine routes |
+| `engine/WebCookies.kt` | Normal WebView cookie acceptance and debounced flushes, with a synchronous flush in `onStop` |
 | `engine/WebViewTab.kt` | WebView tab. Agent calls run `assets/ext/page_agent.js` via `evaluateJavascript` |
 | `engine/GeckoTab.kt`, `engine/Gecko.kt` | GeckoView tab and the single `GeckoRuntime`. Agent calls go through the built-in extension `assets/ext/` (content script `bridge.js` ↔ native port "ferrite"); `background.js` blocks ad hosts via webRequest (port "ferrite-bg" toggles it) |
 | `agent/Agent.kt`, `agent/Provider.kt` | Tool loop and provider wire formats (ported from desktop `crates/agent`). Browser tools only, no local tools |
@@ -59,7 +62,7 @@ Debug builds are debuggable, so `adb shell run-as app.ferrite.android.debug` can
 | `data/Secrets.kt` | API keys, AES-GCM with an Android Keystore key, in `secrets` SharedPreferences (excluded from backup) |
 | `data/Library.kt` | history.json, bookmarks.json, session.json |
 | `update/Updater.kt`, `update/InstallReceiver.kt` | GitHub Releases updater: download, same-signature + higher-versionCode check, PackageInstaller session (silent once self-installed) |
-| `ui/*` | Compose screens: BrowserScreen (toolbar, page, find, dialogs, update banner), Menu, TabSwitcher, AgentPanel, SettingsScreen, LibraryScreens, ThemesScreen, NewTab, Theme, Common |
+| `ui/*` | Compose screens: BrowserScreen (toolbar, page, find, dialogs, update banner), Menu, TabSwitcher, AgentPanel, SettingsScreen, LibraryScreens, ThemesScreen, NewTab, PrivatePage, MarkdownPage, Theme, Common |
 
 Shared with desktop (copy over when desktop changes them): `assets/themes.json`, `assets/ext/page_agent.js`,
 `assets/ext/blocklist.txt`.
@@ -71,11 +74,57 @@ Shared with desktop (copy over when desktop changes them): `assets/themes.json`,
  "homepage": "ferrite://newtab", "block_ads": true, "restore_session": true, "toolbar_bottom": true,
  "desktop_mode": false, "engine_rules": [{"pattern": "youtube.com", "engine": "firefox"}],
  "agent": {"provider": "anthropic", "model": "claude-opus-5-5", "base_url": "", "max_turns": 40},
+ "privacy": {"random_engine": true, "tor": false, "agent": false},
  "updates": {"auto_check": true, "auto_install": true}}
 ```
 
 App updates keep `filesDir`, SharedPreferences and Keystore keys (same package + same signing key), so
 nothing here needs migrating on update. Add new keys with defaults; never rename existing ones.
+
+## Privacy mode
+
+- The menu and tab switcher open a separate violet private tab set. Normal tabs are parked, with Firefox
+  views unloaded while strict ETP is active and Chromium views unloaded before the app-wide Tor override.
+  Firefox and WebView navigation state are kept in memory for restoration where the engines provide it.
+  Filter history and title updates at the engine callback boundary. Save only parked normal tabs to
+  `session.json` and leave private tabs out of the closed-tab stack. Users can explicitly save bookmarks.
+  Private downloads are disabled because Android DownloadManager would create a durable record.
+- Normal Firefox uses standard protection and Total Cookie Protection. The Ferrite blocklist in both
+  engines exempts `google.com`, `youtube.com` and their subdomains for Google sign-in. Normal WebView
+  tabs, including popups, accept third-party cookies. Normal cookie jars are engine-specific and survive
+  app updates and switching engines.
+- Each identity uses a Gecko private context and, when supported, a named `private-*` WebView profile.
+  Private Chromium requires multi-profile, document-start scripts and browsing-data deletion. Tor also
+  requires the WebView proxy API for Chromium. Firefox is the fallback. Android WebView may refuse to
+  delete an in-use profile even after views close. Wipe that profile with WebStorageCompat and delete the
+  profile at the next process start. Keep WebView profiles and Tor state out of Android backup.
+- `private_shield.js` installs at document start in private WebViews. Firefox uses private browsing
+  fingerprinting protection and built-in GPC. Chromium uses a phone UA, seeded canvas and audio changes,
+  tracking cleanup and GPC where the provider supports it. WebView cannot change its timezone or
+  enforce a native WebRTC policy. Its script hides the peer-connection APIs in documents. Firefox uses
+  a native WebRTC preference while private.
+- The Tor toolbar pill shows bootstrap progress. Browser navigation waits for an established circuit
+  and confirmation that the engine routes are installed. GeckoView 160 uses `GeckoPreferenceController`
+  on the in-memory default preference branch. AndroidX WebKit 1.18.0 uses ProxyController with SOCKS5
+  and implicit bypass rules removed. Restore defaults before reopening normal tabs. Route changes and
+  **New identity** discard private tabs. Tor receives NEWNYM for a connected identity, subject to Tor's
+  circuit timing. The daemon comes from Guardian Project's Maven repository.
+- Tor applies to private page loads and remote Markdown reads. App-level calls such as updates and
+  opted-in model requests use their own connections. Android provides no OS-level network isolation
+  here, so verify HTTP egress, DNS and stopped-proxy behavior on both engines before release.
+
+## Markdown
+
+- MainActivity handles Android VIEW intents for `content://` and `file://` with Markdown MIME types or
+  matching extensions. Remote `.md` and `.markdown` paths open in the reader, except on the main
+  GitHub, GitLab, Codeberg and Bitbucket hosts. The optional `markdown` flag in saved normal tabs
+  remembers explicit MIME opens.
+- CommonMark 0.32.0 renders tables, strikethrough and task lists. The reader escapes embedded HTML and
+  disables script and subresource loading. Links open new tabs in the current browsing mode. On devices
+  without private WebView profiles the private reader uses Android formatted text.
+- Remote reads omit browser cookies and use an explicit SOCKS connection when Tor is selected.
+  Legacy file URIs require an accessible shared-storage path. Some content providers give temporary
+  grants that expire when reopening a document after app restart.
 
 ## UI rules (the user cares a lot about these)
 

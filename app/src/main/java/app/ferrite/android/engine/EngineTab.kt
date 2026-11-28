@@ -43,14 +43,16 @@ interface TabHost {
     /** A page opened a new window (target=_blank / window.open). Returns the new tab's engine tab, already created. */
     fun openPopup(from: EngineTab, url: String?): EngineTab?
     fun closeFromPage(tab: EngineTab)
-    fun download(url: String, userAgent: String?, contentDisposition: String?, mime: String?)
-    fun pickFiles(mimeTypes: List<String>, multiple: Boolean, capture: Boolean, result: (List<Uri>?) -> Unit)
+    /** Handle a top-level GET that belongs in an internal viewer. */
+    fun openDocument(from: EngineTab, url: String): Boolean
+    fun download(tab: EngineTab, url: String, userAgent: String?, contentDisposition: String?, mime: String?)
+    fun pickFiles(tab: EngineTab, mimeTypes: List<String>, multiple: Boolean, capture: Boolean, result: (List<Uri>?) -> Unit)
     fun fullscreen(tab: EngineTab, on: Boolean, customView: View? = null)
     fun requestAndroidPermissions(perms: List<String>, result: (Boolean) -> Unit)
     fun prompt(tab: EngineTab, p: PagePrompt)
     fun visited(tab: EngineTab, url: String, title: String)
     /** intent:, mailto:, tel:, market: … Returns true if handled outside the browser. */
-    fun openExternal(url: String): Boolean
+    fun openExternal(from: EngineTab, url: String): Boolean
     fun blockAds(): Boolean
     fun desktopMode(): Boolean
     /** Long-press on a link or image. */
@@ -58,6 +60,17 @@ interface TabHost {
 }
 
 abstract class EngineTab(val id: Long, val engine: String, protected val host: TabHost) {
+    @Volatile var parked = false
+        private set
+
+    fun park() {
+        parked = true
+        stop()
+        setActive(false)
+    }
+
+    fun unpark() { parked = false }
+
     protected val _state = MutableStateFlow(PageState())
     val state: StateFlow<PageState> = _state
 
@@ -104,7 +117,9 @@ object AdBlock {
     }
 
     fun blocked(host: String?): Boolean {
-        var h = host?.lowercase() ?: return false
+        var h = host?.lowercase()?.trimEnd('.') ?: return false
+        if (h == "google.com" || h.endsWith(".google.com") ||
+            h == "youtube.com" || h.endsWith(".youtube.com")) return false
         while (true) {
             if (h in hosts) return true
             val i = h.indexOf('.')

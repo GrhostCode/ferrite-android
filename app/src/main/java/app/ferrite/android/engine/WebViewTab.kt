@@ -4,9 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.os.Message
 import android.view.View
-import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -18,6 +18,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import app.ferrite.android.privacy.PrivateIdentity
+import app.ferrite.android.privacy.stripTracking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -30,11 +33,17 @@ class WebViewTab(
     context: Context,
     id: Long,
     host: TabHost,
-    /** Set when this tab is the target of a page's window.open. */
-    popupFor: Message? = null,
+    private val identity: PrivateIdentity? = null,
 ) : EngineTab(id, "chromium", host) {
 
-    private val web = WebView(context)
+    private val web = WebView(context).also { view ->
+        try {
+            if (identity != null) WebViewCompat.setProfile(view, identity.webProfile())
+        } catch (e: Exception) {
+            view.destroy()
+            throw e
+        }
+    }
     override val view: View get() = web
     private var mobileUa: String = ""
     private var customView: View? = null
@@ -53,34 +62,67 @@ class WebViewTab(
         s.javaScriptCanOpenWindowsAutomatically = false
         s.mediaPlaybackRequiresUserGesture = true
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        s.setGeolocationEnabled(true)
-        mobileUa = s.userAgentString
-        if (host.desktopMode()) applyDesktopMode(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
+        s.setGeolocationEnabled(identity == null)
+        if (identity == null) {
+            mobileUa = s.userAgentString
+            if (host.desktopMode()) applyDesktopMode(true)
+            WebCookies.enable().setAcceptThirdPartyCookies(web, true)
+        } else {
+            try {
+                web.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                s.allowFileAccess = false
+                s.allowContentAccess = false
+                s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                s.userAgentString = identity.userAgent(s.userAgentString)
+                WebViewCompat.getProfile(web).cookieManager.setAcceptThirdPartyCookies(web, false)
+                WebViewCompat.addDocumentStartJavaScript(web, identity.shield(context), setOf("*"))
+            } catch (e: Exception) {
+                web.destroy()
+                throw e
+            }
+        }
         web.isFocusable = true
         web.isFocusableInTouchMode = true
 
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
-                val scheme = request.url.scheme?.lowercase() ?: return false
-                if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "data" || scheme == "blob" || scheme == "javascript") return false
-                return host.openExternal(u) || true
+                if (parked) return true
+                val scheme = request.url.scheme?.lowercase() ?: return true
+                if (scheme == "http" || scheme == "https") {
+                    if (request.isForMainFrame && request.method == "GET") {
+                        if (host.openDocument(this@WebViewTab, u)) return true
+                        val cleaned = if (identity != null) stripTracking(u) else u
+                        if (cleaned != u) {
+                            load(cleaned)
+                            return true
+                        }
+                    }
+                    return false
+                }
+                if (scheme in setOf("data", "blob", "javascript") || (scheme == "about" && (identity == null || u == "about:blank"))) return false
+                if (identity == null) host.openExternal(this@WebViewTab, u)
+                return true
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (!request.isForMainFrame && host.blockAds() && AdBlock.blocked(request.url.host)) {
+                if (parked || (!request.isForMainFrame && host.blockAds() && AdBlock.blocked(request.url.host))) {
                     return WebResourceResponse("text/plain", "utf-8", null)
                 }
                 return null
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                if (parked) {
+                    view.stopLoading()
+                    return
+                }
                 update { it.copy(url = url, loading = true, progress = 0.05f, secure = url.startsWith("https:"), findMatches = -1) }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 update { it.copy(url = url, loading = false, progress = 1f, canBack = web.canGoBack(), canForward = web.canGoForward()) }
+                if (identity == null) WebCookies.flushSoon()
                 host.visited(this@WebViewTab, url, web.title ?: "")
             }
 
@@ -112,7 +154,7 @@ class WebViewTab(
 
             override fun onShowFileChooser(view: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                 val types = params.acceptTypes.flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
-                host.pickFiles(types, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE, params.isCaptureEnabled) { uris ->
+                host.pickFiles(this@WebViewTab, types, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE, params.isCaptureEnabled) { uris ->
                     callback.onReceiveValue(uris?.toTypedArray())
                 }
                 return true
@@ -131,6 +173,10 @@ class WebViewTab(
             }
 
             override fun onPermissionRequest(request: PermissionRequest) {
+                if (identity != null) {
+                    request.deny()
+                    return
+                }
                 val wanted = request.resources.toList()
                 val android = buildList {
                     if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in wanted) add(android.Manifest.permission.CAMERA)
@@ -176,7 +222,7 @@ class WebViewTab(
         }
 
         web.setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
-            host.download(url, userAgent, contentDisposition, mimetype)
+            host.download(this, url, userAgent, contentDisposition, mimetype)
         }
         web.setOnLongClickListener {
             val r = web.hitTestResult
@@ -202,7 +248,17 @@ class WebViewTab(
 
     override fun load(url: String) {
         update { it.copy(url = url, loading = true, progress = 0.05f) }
-        web.loadUrl(url)
+        if (identity?.profileSendsGpc == false) {
+            web.loadUrl(url, mapOf("Sec-GPC" to "1"))
+        } else web.loadUrl(url)
+    }
+
+    fun save(): Bundle? = Bundle().takeIf { web.saveState(it) != null }
+
+    fun restore(bundle: Bundle, url: String): Boolean {
+        val restored = web.restoreState(bundle) ?: return false
+        update { it.copy(url = url, canBack = restored.currentIndex > 0, canForward = restored.currentIndex < restored.size - 1) }
+        return true
     }
 
     override fun back() { if (web.canGoBack()) web.goBack() }
@@ -233,13 +289,14 @@ class WebViewTab(
     }
 
     override fun applyDesktopMode(on: Boolean) {
-        web.settings.userAgentString = if (on) DESKTOP_UA else mobileUa
+        if (identity == null) web.settings.userAgentString = if (on) DESKTOP_UA else mobileUa
     }
 
     override fun destroy() {
         web.stopLoading()
         (web.parent as? android.view.ViewGroup)?.removeView(web)
         web.destroy()
+        if (identity == null) WebCookies.flushSoon()
     }
 
     override suspend fun agent(op: String, args: JSONArray): AgentResult {

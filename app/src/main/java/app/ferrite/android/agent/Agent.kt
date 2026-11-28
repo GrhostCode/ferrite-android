@@ -2,13 +2,15 @@ package app.ferrite.android.agent
 
 import app.ferrite.android.engine.AgentResult
 import app.ferrite.android.engine.EngineTab
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -45,7 +47,8 @@ data class AgentConfig(val provider: ProviderConfig, val maxTurns: Int)
 class Agent(private val browser: AgentBrowser, private val config: () -> AgentConfig) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var job: Job? = null
-    private val messages = JSONArray()
+    private var messages = JSONArray()
+    private var regularChat: Pair<JSONArray, List<ChatItem>>? = null
 
     private val _items = MutableStateFlow<List<ChatItem>>(emptyList())
     val items: StateFlow<List<ChatItem>> = _items
@@ -56,18 +59,34 @@ class Agent(private val browser: AgentBrowser, private val config: () -> AgentCo
         if (text.isBlank() || _busy.value) return
         add(ChatItem.User(text))
         messages.put(JSONObject().put("role", "user").put("content", text))
+        _busy.value = true
         job = scope.launch { run() }
     }
 
     fun stop() {
-        job?.cancel()
+        val running = job
+        job = null
+        running?.cancel()
         _busy.value = false
     }
 
     fun reset() {
         stop()
-        while (messages.length() > 0) messages.remove(0)
+        messages = JSONArray()
         _items.value = emptyList()
+    }
+
+    fun switchPrivacy(on: Boolean) {
+        val saved = regularChat
+        if (on) {
+            if (saved == null) regularChat = messages to _items.value
+            reset()
+        } else if (saved != null) {
+            stop()
+            messages = saved.first
+            _items.value = saved.second.filterNot { it is ChatItem.Tool && it.status == ChatItem.Status.Running }
+            regularChat = null
+        }
     }
 
     private fun add(i: ChatItem) { _items.value = _items.value + i }
@@ -76,21 +95,25 @@ class Agent(private val browser: AgentBrowser, private val config: () -> AgentCo
     }
 
     private suspend fun run() {
-        _busy.value = true
+        val running = currentCoroutineContext()
         try {
             val cfg = config()
             for (turn in 0 until cfg.maxTurns) {
+                running.ensureActive()
+                val transcript = JSONArray(messages.toString())
                 val c = try {
-                    withContext(Dispatchers.IO) { Provider.complete(cfg.provider, SYSTEM_PROMPT, Tools.specs, messages) }
+                    withContext(Dispatchers.IO) { Provider.complete(cfg.provider, SYSTEM_PROMPT, Tools.specs, transcript) }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: ProviderError) {
+                    running.ensureActive()
                     add(ChatItem.Error(e.message ?: "Model error"))
                     return
                 } catch (e: Exception) {
+                    running.ensureActive()
                     add(ChatItem.Error("Model error: ${e.message}"))
                     return
                 }
-                // Keep only text/tool_use blocks in history (thinking blocks etc. pass through as-is for Anthropic).
-                messages.put(JSONObject().put("role", "assistant").put("content", c.content))
                 val results = JSONArray()
                 for (i in 0 until c.content.length()) {
                     val b = c.content.getJSONObject(i)
@@ -103,16 +126,21 @@ class Agent(private val browser: AgentBrowser, private val config: () -> AgentCo
                             add(ChatItem.Tool(id, name, summarize(name, input), ChatItem.Status.Running))
                             val (status, out) = try {
                                 runTool(name, input)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 ChatItem.Status.Failed to "Error: ${e.message}"
                             }
+                            running.ensureActive()
                             replaceTool(id) { it.copy(status = status, result = out.take(2000)) }
                             results.put(JSONObject().put("type", "tool_result").put("tool_use_id", id).put("content", out)
                                 .apply { if (status == ChatItem.Status.Failed) put("is_error", true) })
                         }
                     }
                 }
-                if (results.length() == 0 || !scope.isActive) {
+                // Keep tool uses and their results together if this run is interrupted.
+                messages.put(JSONObject().put("role", "assistant").put("content", c.content))
+                if (results.length() == 0) {
                     if (c.stopReason == "max_tokens") add(ChatItem.Error("The reply was cut off (max tokens)."))
                     if (c.stopReason == "refusal") add(ChatItem.Error("The model declined this request."))
                     return
@@ -121,7 +149,10 @@ class Agent(private val browser: AgentBrowser, private val config: () -> AgentCo
             }
             add(ChatItem.Error("Stopped after ${cfg.maxTurns} turns. Send a message to continue."))
         } finally {
-            _busy.value = false
+            if (job === running[Job]) {
+                job = null
+                _busy.value = false
+            }
         }
     }
 

@@ -3,6 +3,8 @@ package app.ferrite.android.engine
 import android.content.Context
 import android.net.Uri
 import android.view.View
+import app.ferrite.android.privacy.PrivateIdentity
+import app.ferrite.android.privacy.stripTracking
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -24,13 +26,16 @@ class GeckoTab(
     context: Context,
     id: Long,
     host: TabHost,
-    /** A session Gecko created for a popup (onNewSession); null for a normal tab. */
-    existing: GeckoSession? = null,
+    private val identity: PrivateIdentity? = null,
+    popup: Boolean = false,
 ) : EngineTab(id, "firefox", host) {
 
     private val geckoView = GeckoView(context)
     override val view: View get() = geckoView
-    val session: GeckoSession = existing ?: GeckoSession(settings(host.desktopMode()))
+    val session = GeckoSession(settings(identity == null && host.desktopMode()))
+    private var destroyed = false
+    var savedState: GeckoSession.SessionState? = null
+        private set
 
     private var port: WebExtension.Port? = null
     private var portWaiters = mutableListOf<CompletableDeferred<WebExtension.Port>>()
@@ -42,7 +47,8 @@ class GeckoTab(
         .useTrackingProtection(true)
         .userAgentMode(if (desktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE)
         .viewportMode(if (desktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE)
-        .suspendMediaWhenInactive(false)
+        .suspendMediaWhenInactive(identity != null)
+        .apply { if (identity != null) usePrivateMode(true).contextId(identity.id) }
         .build()
 
     init {
@@ -55,9 +61,15 @@ class GeckoTab(
             override fun onCanGoForward(s: GeckoSession, canGoForward: Boolean) = update { it.copy(canForward = canGoForward) }
 
             override fun onLoadRequest(s: GeckoSession, request: GeckoSession.NavigationDelegate.LoadRequest): GeckoResult<AllowOrDeny> {
+                if (parked || destroyed) return GeckoResult.deny()
                 val scheme = Uri.parse(request.uri).scheme?.lowercase()
+                if (request.hasUserGesture && !request.isDirectNavigation && !request.isRedirect &&
+                    host.openDocument(this@GeckoTab, request.uri)) return GeckoResult.deny()
+                if (identity != null && request.uri != "about:blank" && scheme !in setOf("http", "https", "data", "blob", "javascript")) {
+                    return GeckoResult.deny()
+                }
                 val web = scheme in setOf("http", "https", "about", "data", "blob", "javascript", "resource", "moz-extension", "file")
-                if (!web && host.openExternal(request.uri)) return GeckoResult.fromValue(AllowOrDeny.DENY)
+                if (!web && host.openExternal(this@GeckoTab, request.uri)) return GeckoResult.fromValue(AllowOrDeny.DENY)
                 return GeckoResult.fromValue(if (web) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
             }
 
@@ -68,6 +80,9 @@ class GeckoTab(
         }
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(s: GeckoSession, url: String) = update { it.copy(url = url, loading = true, progress = 0.05f) }
+            override fun onSessionStateChange(s: GeckoSession, state: GeckoSession.SessionState) {
+                if (identity == null && state.isNotEmpty()) savedState = state
+            }
             override fun onPageStop(s: GeckoSession, success: Boolean) {
                 update { it.copy(loading = false, progress = 1f) }
                 host.visited(this@GeckoTab, _state.value.url, _state.value.title)
@@ -81,7 +96,7 @@ class GeckoTab(
             override fun onFullScreen(s: GeckoSession, fullScreen: Boolean) = host.fullscreen(this@GeckoTab, fullScreen)
             override fun onExternalResponse(s: GeckoSession, response: WebResponse) {
                 runCatching { response.body?.close() }
-                host.download(response.uri, null, response.headers["Content-Disposition"] ?: response.headers["content-disposition"], response.headers["Content-Type"] ?: response.headers["content-type"])
+                host.download(this@GeckoTab, response.uri, null, response.headers["Content-Disposition"] ?: response.headers["content-disposition"], response.headers["Content-Type"] ?: response.headers["content-type"])
             }
             override fun onContextMenu(s: GeckoSession, screenX: Int, screenY: Int, element: GeckoSession.ContentDelegate.ContextElement) {
                 if (element.linkUri != null || element.srcUri != null) host.contextMenu(this@GeckoTab, element.linkUri, if (element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE) element.srcUri else null, element.linkText)
@@ -91,18 +106,20 @@ class GeckoTab(
         }
         session.promptDelegate = Prompts()
         session.permissionDelegate = Permissions()
-        if (!session.isOpen) session.open(runtime)
+        if (!popup) session.open(runtime)
+        if (identity != null) geckoView.setAutofillEnabled(false)
         geckoView.setSession(session)
-        Gecko.withBridge { ext -> session.webExtensionController.setMessageDelegate(ext, bridgeDelegate, "ferrite") }
+        Gecko.withBridge { ext -> if (!destroyed) session.webExtensionController.setMessageDelegate(ext, bridgeDelegate(), "ferrite") }
     }
 
     private fun reopen(runtime: org.mozilla.geckoview.GeckoRuntime) {
+        if (parked || destroyed) return
         val url = _state.value.url
         runCatching { if (!session.isOpen) session.open(runtime) }
-        if (url.isNotBlank()) session.loadUri(url)
+        if (url.isNotBlank()) load(url)
     }
 
-    private val bridgeDelegate = object : WebExtension.MessageDelegate {
+    private fun bridgeDelegate() = object : WebExtension.MessageDelegate {
         override fun onConnect(p: WebExtension.Port) {
             port = p
             p.setDelegate(object : WebExtension.PortDelegate {
@@ -139,7 +156,12 @@ class GeckoTab(
 
     override fun load(url: String) {
         update { it.copy(url = url, loading = true, progress = 0.05f) }
-        session.loadUri(url)
+        session.loadUri(if (identity == null) url else stripTracking(url))
+    }
+
+    fun restore(state: GeckoSession.SessionState, url: String) {
+        update { it.copy(url = url, loading = true) }
+        session.restoreState(state)
     }
 
     override fun back() = session.goBack()
@@ -169,11 +191,15 @@ class GeckoTab(
     }
 
     override fun applyDesktopMode(on: Boolean) {
+        if (identity != null) return
         session.settings.userAgentMode = if (on) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
         session.settings.viewportMode = if (on) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
     }
 
     override fun destroy() {
+        destroyed = true
+        portWaiters.forEach { it.cancel() }
+        portWaiters.clear()
         pending.values.forEach { it.complete(AgentResult.Err("tab closed")) }
         runCatching { geckoView.releaseSession() }
         (geckoView.parent as? android.view.ViewGroup)?.removeView(geckoView)
@@ -230,7 +256,7 @@ class GeckoTab(
 
         override fun onFilePrompt(s: GeckoSession, p: PromptDelegate.FilePrompt) = ask<Unit> { r ->
             val types = p.mimeTypes?.toList() ?: emptyList()
-            host.pickFiles(types, p.type == PromptDelegate.FilePrompt.Type.MULTIPLE, p.capture != PromptDelegate.FilePrompt.Capture.NONE) { uris ->
+            host.pickFiles(this@GeckoTab, types, p.type == PromptDelegate.FilePrompt.Type.MULTIPLE, p.capture != PromptDelegate.FilePrompt.Capture.NONE) { uris ->
                 r.complete(if (uris.isNullOrEmpty()) p.dismiss() else p.confirm(geckoView.context, uris.toTypedArray()))
             }
         }

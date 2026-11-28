@@ -15,6 +15,9 @@ dependencyResolutionManagement {
         google()
         mavenCentral()
         maven("https://maven.mozilla.org/maven2/")
+        maven("https://raw.githubusercontent.com/guardianproject/gpmaven/master") {
+            content { includeModule("info.guardianproject", "tor-android") }
+        }
     }
 }
 rootProject.name = "ferrite-android"

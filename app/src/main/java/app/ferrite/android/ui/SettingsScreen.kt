@@ -177,6 +177,15 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
 
             item { SectionTitle("Privacy") }
             item {
+                SwitchRow("Random private engine", "Choose Firefox or Chromium for each new private tab when both are available.", s.privacyRandomEngine) { on ->
+                    browser.settings.update { it.copy(privacyRandomEngine = on) }
+                }
+            }
+            item { SwitchRow("Use Tor in Privacy mode", "Wait for Tor before private pages load.", s.privacyTor, browser::setTor) }
+            item {
+                SwitchRow("Let the agent use private tabs", "The agent can send page content to your configured model provider.", s.privacyAgent, browser::setPrivateAgent)
+            }
+            item {
                 var confirm by remember { mutableStateOf(false) }
                 SettingRow("Clear history", "Removes all browsing history", onClick = { confirm = true })
                 if (confirm) AlertDialog(

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Masks
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
@@ -102,6 +103,7 @@ import app.ferrite.android.agent.Agent
 import app.ferrite.android.browser.Browser
 import app.ferrite.android.browser.Tab
 import app.ferrite.android.browser.displayHost
+import app.ferrite.android.privacy.TorStatus
 import app.ferrite.android.data.Secrets
 import app.ferrite.android.engine.PagePrompt
 import app.ferrite.android.update.UpdateState
@@ -113,12 +115,39 @@ enum class Screen { Browser, Tabs, Settings, History, Bookmarks, Themes }
 fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
     val ctx = LocalContext.current
     val settings by browser.settings.state.collectAsState()
-    val theme = remember(settings.theme) { Themes.byId(ctx, settings.theme) }
+    val private = browser.privateMode
+    val theme = remember(settings.theme, private) {
+        Themes.byId(ctx, settings.theme).let { if (private) it.privatized() else it }
+    }
+    if (browser.restoringConnection) {
+        FerriteTheme(theme) {
+            Column(
+                Modifier.fillMaxSize().background(theme.frame).statusBarsPadding()
+                    .navigationBarsPadding().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    if (browser.restoreFailed) "Could not restore the normal connection." else "Restoring the normal connection…",
+                    color = theme.text,
+                )
+                if (browser.restoreFailed) {
+                    PillButton("Retry", Modifier.heightIn(min = 44.dp)) { browser.restoreOrStart(null) }
+                }
+            }
+        }
+        return
+    }
     var screen by remember { mutableStateOf(Screen.Browser) }
     var menu by remember { mutableStateOf(false) }
     var agentOpen by remember { mutableStateOf(false) }
     var finding by remember { mutableStateOf(false) }
     val editing = browser.editing
+
+    val canUseAgent = !private || settings.privacyAgent
+    LaunchedEffect(private, canUseAgent) {
+        if (!canUseAgent) agentOpen = false
+        finding = false
+    }
 
     val view = LocalView.current
     SideEffect {
@@ -127,6 +156,9 @@ fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
         browser.applyPageTheme(theme.dark)
         ctl.isAppearanceLightStatusBars = !theme.dark
         ctl.isAppearanceLightNavigationBars = !theme.dark
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            (view.context as Activity).setRecentsScreenshotEnabled(!private)
+        }
         if (browser.fullscreen) {
             ctl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             ctl.hide(WindowInsetsCompat.Type.systemBars())
@@ -154,7 +186,7 @@ fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
             when (screen) {
                 Screen.Browser -> BrowserMain(
                     browser, agent, secrets,
-                    agentOpen = agentOpen, onAgent = { agentOpen = it },
+                    agentOpen = canUseAgent && agentOpen, onAgent = { agentOpen = canUseAgent && it },
                     finding = finding, onFinding = { finding = it },
                     editing = editing, onEditing = { browser.editing = it },
                     onMenu = { menu = true },
@@ -178,7 +210,7 @@ fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
 
             PageDialogs(browser)
             // Only over the browser itself; other screens have their title bar at the top (Settings shows update status inline).
-            if (screen == Screen.Browser && !menu) UpdateBanner(Modifier.align(if (settings.toolbarBottom) Alignment.TopCenter else Alignment.BottomCenter))
+            if (screen == Screen.Browser && !menu && !private) UpdateBanner(Modifier.align(if (settings.toolbarBottom) Alignment.TopCenter else Alignment.BottomCenter))
         }
     }
 }
@@ -240,9 +272,13 @@ private fun BrowserMain(
 
 @Composable
 fun PageArea(browser: Browser, tab: Tab, modifier: Modifier) {
+    if (tab.markdown != null) {
+        MarkdownPage(browser, tab, modifier)
+        return
+    }
     val page = tab.page
     if (tab.internal != null || page == null) {
-        NewTabPage(browser, modifier)
+        if (browser.privateMode) PrivatePage(browser, modifier) else NewTabPage(browser, modifier)
         return
     }
     key(page) {
@@ -282,6 +318,20 @@ private fun Toolbar(
 
     Column(Modifier.fillMaxWidth().background(th.toolbar)) {
         if (!top) Spacer(Modifier.fillMaxWidth().height(1.dp).background(th.border))
+        if (browser.privateMode) {
+            val status = when (val tor = browser.torStatus) {
+                TorStatus.Off -> "Tor off"
+                is TorStatus.Connecting -> "Tor connecting · ${tor.progress}%"
+                TorStatus.Ready -> "Tor connected"
+                TorStatus.Failed -> "Tor offline"
+            }
+            val settings by browser.settings.state.collectAsState()
+            PillButton(
+                status,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).heightIn(min = 44.dp),
+                enabled = !browser.leavingPrivacy,
+            ) { browser.setTor(!settings.privacyTor) }
+        }
         Row(
             Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -300,12 +350,13 @@ private fun Toolbar(
             ) {
                 Icon(
                     when {
+                        browser.privateMode -> Icons.Default.Masks
                         editing -> Icons.Default.Search
                         secure -> Icons.Default.Lock
                         else -> Icons.Default.Public
                     },
-                    contentDescription = null,
-                    tint = th.textDim,
+                    contentDescription = if (browser.privateMode) "Privacy mode" else null,
+                    tint = if (browser.privateMode) th.accent else th.textDim,
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -332,7 +383,11 @@ private fun Toolbar(
                 } else {
                     // Shrinks to fit before it ever cuts the host off.
                     androidx.compose.foundation.text.BasicText(
-                        if (tab?.internal != null || url.isBlank()) "Search or URL" else displayHost(url),
+                        when {
+                            tab?.internal != null || url.isBlank() -> "Search or URL"
+                            tab?.markdown != null -> if (url.startsWith("http")) url else tab.title
+                            else -> displayHost(url)
+                        },
                         style = TextStyle(color = if (tab?.internal != null || url.isBlank()) th.textDim else th.text, fontSize = 16.sp),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -347,7 +402,10 @@ private fun Toolbar(
             }
             if (!editing) {
                 Spacer(Modifier.width(2.dp))
-                IconBtn(Icons.Default.AutoAwesome, if (agentOpen) "Close agent" else "Agent", tint = if (agentOpen) th.accent else th.text, onClick = onAgent)
+                val settings by browser.settings.state.collectAsState()
+                if (!browser.privateMode || settings.privacyAgent) {
+                    IconBtn(Icons.Default.AutoAwesome, if (agentOpen) "Close agent" else "Agent", tint = if (agentOpen) th.accent else th.text, onClick = onAgent)
+                }
                 TabCountButton(browser.tabs.size, onTabs)
                 IconBtn(Icons.Default.MoreVert, "Menu", onClick = onMenu)
             }
@@ -377,7 +435,9 @@ private fun Suggestions(browser: Browser, modifier: Modifier) {
     val q = browser.suggestQuery.trim()
     val history by browser.library.history.collectAsState()
     val bookmarks by browser.library.bookmarks.collectAsState()
-    val items = remember(q, history, bookmarks) {
+    val private = browser.privateMode
+    val items = remember(q, history, bookmarks, private) {
+        if (private) return@remember emptyList()
         val all = bookmarks.map { Triple(it.title, it.url, true) } + history.map { Triple(it.title, it.url, false) }
         val m = if (q.isEmpty()) all.take(8) else all.filter { it.first.contains(q, true) || it.second.contains(q, true) }
         m.distinctBy { it.second }.take(12)
@@ -486,7 +546,9 @@ private fun PageDialogs(browser: Browser) {
                     }
                     if (image != null) {
                         act("Open image in new tab") { browser.newTab(image) }()
-                        act("Download image") { (ctx as? app.ferrite.android.browser.Platform)?.download(image, null, null, null) }()
+                        if (!browser.privateMode) {
+                            act("Download image") { (ctx as? app.ferrite.android.browser.Platform)?.download(image, null, null, null) }()
+                        }
                         act("Copy image address") { clipboard.setText(AnnotatedString(image)) }()
                     }
                 }

@@ -12,7 +12,7 @@ data class HistoryEntry(val url: String, val title: String, val ts: Long)
 data class Bookmark(val url: String, val title: String, val ts: Long)
 
 /** Session tab, saved so tabs come back after a restart or an update. */
-data class SavedTab(val url: String, val title: String, val engine: String)
+data class SavedTab(val url: String, val title: String, val engine: String, val markdown: Boolean = false)
 
 /**
  * History, bookmarks and the open-tab session, as small JSON files in filesDir.
@@ -71,14 +71,20 @@ class Library(context: Context) {
         val o = runCatching { JSONObject(File(dir, "session.json").readText()) }.getOrNull() ?: return emptyList<SavedTab>() to 0
         val arr = o.optJSONArray("tabs") ?: JSONArray()
         val tabs = (0 until arr.length()).mapNotNull { i ->
-            arr.optJSONObject(i)?.let { SavedTab(it.optString("url"), it.optString("title"), it.optString("engine", "chromium")) }
+            arr.optJSONObject(i)?.let {
+                SavedTab(it.optString("url"), it.optString("title"), it.optString("engine", "chromium"), it.optBoolean("markdown"))
+            }
         }.filter { it.url.isNotBlank() }
         return tabs to o.optInt("active", 0).coerceIn(0, (tabs.size - 1).coerceAtLeast(0))
     }
 
     fun saveSession(tabs: List<SavedTab>, active: Int) {
         val o = JSONObject().put("active", active).put("tabs", JSONArray().apply {
-            tabs.forEach { put(JSONObject().put("url", it.url).put("title", it.title).put("engine", it.engine)) }
+            tabs.forEach { tab ->
+                put(JSONObject().put("url", tab.url).put("title", tab.title).put("engine", tab.engine).apply {
+                    if (tab.markdown) put("markdown", true)
+                })
+            }
         })
         io.execute { writeAtomic(File(dir, "session.json"), o.toString()) }
     }

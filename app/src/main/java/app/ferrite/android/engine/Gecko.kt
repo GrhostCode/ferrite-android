@@ -2,6 +2,7 @@ package app.ferrite.android.engine
 
 import android.content.Context
 import android.util.Log
+import app.ferrite.android.privacy.TRACKING_PARAMS
 import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
@@ -20,6 +21,20 @@ object Gecko {
     private var bgPort: WebExtension.Port? = null
     private var blockAds = true
     private var dark = true
+    private var privateProtection = false
+
+    fun setPrivateProtection(on: Boolean) {
+        privateProtection = on
+        runtime?.settings?.contentBlocking?.apply {
+            setAntiTracking(if (on) ContentBlocking.AntiTracking.STRICT else ContentBlocking.AntiTracking.DEFAULT)
+            setStrictSocialTrackingProtection(on)
+            setEnhancedTrackingProtectionLevel(if (on) ContentBlocking.EtpLevel.STRICT else ContentBlocking.EtpLevel.DEFAULT)
+        }
+    }
+
+    fun clearPrivateContext(id: String) {
+        runtime?.storageController?.clearDataForSessionContext(id)
+    }
 
     /** Pages see prefers-color-scheme matching Ferrite's theme. */
     fun setDark(on: Boolean) {
@@ -32,9 +47,13 @@ object Gecko {
     fun runtime(context: Context): GeckoRuntime {
         runtime?.let { return it }
         val blocking = ContentBlocking.Settings.Builder()
-            .antiTracking(ContentBlocking.AntiTracking.STRICT)
-            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.DEFAULT)
+            .strictSocialTrackingProtection(false)
             .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .queryParameterStrippingPrivateBrowsingEnabled(true)
+            .queryParameterStrippingStripList(*TRACKING_PARAMS.toTypedArray())
             .build()
         val settings = GeckoRuntimeSettings.Builder()
             .contentBlocking(blocking)
@@ -44,9 +63,10 @@ object Gecko {
             .build()
         val rt = GeckoRuntime.create(context.applicationContext, settings)
         runtime = rt
+        rt.settings.setFingerprintingProtectionPrivateBrowsing(true)
+        if (privateProtection) setPrivateProtection(true)
         rt.webExtensionController.ensureBuiltIn("resource://android/assets/ext/", "bridge@ferrite.app").accept({ ext ->
             if (ext == null) return@accept
-            bridge = ext
             ext.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onConnect(port: WebExtension.Port) {
                     bgPort = port
@@ -56,10 +76,18 @@ object Gecko {
                     })
                 }
             }, "ferrite-bg")
-            val w = synchronized(waiting) { waiting.toList().also { waiting.clear() } }
-            w.forEach { it(ext) }
+            publishBridge(ext)
+            rt.webExtensionController.setAllowedInPrivateBrowsing(ext, true).accept({ updated ->
+                if (updated != null) publishBridge(updated)
+            }, { e -> Log.w("Ferrite", "could not enable the bridge in private tabs", e) })
         }, { e -> Log.w("Ferrite", "bridge extension failed", e) })
         return rt
+    }
+
+    private fun publishBridge(extension: WebExtension) {
+        bridge = extension
+        val callbacks = synchronized(waiting) { waiting.toList().also { waiting.clear() } }
+        callbacks.forEach { it(extension) }
     }
 
     /** Run once the bridge extension is installed (immediately if it already is). */

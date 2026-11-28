@@ -22,7 +22,9 @@ import app.ferrite.android.agent.AgentConfig
 import app.ferrite.android.agent.ProviderConfig
 import app.ferrite.android.browser.Browser
 import app.ferrite.android.browser.Platform
+import app.ferrite.android.browser.isMarkdownMime
 import app.ferrite.android.engine.Gecko
+import app.ferrite.android.engine.WebCookies
 import app.ferrite.android.ui.BrowserScreen
 import app.ferrite.android.ui.Themes
 import app.ferrite.android.update.Updater
@@ -68,14 +70,19 @@ class MainActivity : ComponentActivity(), Platform {
             val s = app.settings.value
             AgentConfig(ProviderConfig(s.agentProvider, s.agentModel, s.agentBaseUrl, app.secrets.get(s.agentProvider)), s.agentMaxTurns)
         }
-        browser.restoreOrStart(urlFrom(intent))
+        browser.onBrowsingBoundary = agent::switchPrivacy
+        browser.restoreOrStart(urlFrom(intent), markdown = isMarkdownIntent(intent))
         setContent { BrowserScreen(browser, agent, app.secrets) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        urlFrom(intent)?.let { browser.newTab(it) }
+        urlFrom(intent)?.let { browser.openIntent(it, markdown = isMarkdownIntent(intent)) }
     }
+
+    private fun isMarkdownIntent(intent: Intent?): Boolean =
+        intent?.action == Intent.ACTION_VIEW && intent.data?.scheme in setOf("content", "file") &&
+            isMarkdownMime(intent.type)
 
     private fun urlFrom(intent: Intent?): String? = when (intent?.action) {
         Intent.ACTION_VIEW -> intent.dataString
@@ -97,11 +104,11 @@ class MainActivity : ComponentActivity(), Platform {
     override fun onPause() {
         super.onPause()
         browser.saveSessionNow()
-        CookieManager.getInstance().flush()
     }
 
     override fun onStop() {
         super.onStop()
+        WebCookies.flushNow()
         // Install a downloaded update while Ferrite is in the background, so it never interrupts browsing.
         if (app.settings.value.autoInstall && Updater.state.value is app.ferrite.android.update.UpdateState.Ready &&
             !isChangingConfigurations && Updater.canInstallSilently(this)) {
@@ -110,13 +117,14 @@ class MainActivity : ComponentActivity(), Platform {
     }
 
     override fun onDestroy() {
-        if (!isChangingConfigurations) browser.destroy()
+        browser.destroy()
+        agent.reset()
         super.onDestroy()
     }
 
     // ---- Platform ----
 
-    override fun pickFiles(mimeTypes: List<String>, multiple: Boolean, capture: Boolean, result: (List<Uri>?) -> Unit) {
+    override fun pickFiles(mimeTypes: List<String>, multiple: Boolean, capture: Boolean, allowCamera: Boolean, result: (List<Uri>?) -> Unit) {
         fileCallback?.invoke(null)
         fileCallback = result
         val types = mimeTypes.filter { it.contains('/') }.ifEmpty { listOf("*/*") }
@@ -127,7 +135,7 @@ class MainActivity : ComponentActivity(), Platform {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
         }
         val extras = mutableListOf<Intent>()
-        if (types.any { it.startsWith("image/") } && packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+        if (allowCamera && types.any { it.startsWith("image/") } && packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
             val dir = File(cacheDir, "uploads").apply { mkdirs() }
             val f = File(dir, "photo-${System.currentTimeMillis()}.jpg")
             captureUri = FileProvider.getUriForFile(this, "$packageName.files", f)

@@ -63,11 +63,17 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
             IconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Back", onClick = onDone)
             Text(
                 if (browser.tabs.size == 1) "1 tab" else "${browser.tabs.size} tabs",
-                color = th.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                color = th.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
             )
             if (browser.canReopen) IconBtn(Icons.Default.Restore, "Reopen closed tab") { browser.reopenClosed(); onDone() }
-            TextButton(onClick = { confirmAll = true }) { Text("Close all", color = th.textDim, maxLines = 1) }
+            TextButton(onClick = { confirmAll = true }) { Text("Close all", color = th.textDim) }
+        }
+        SwitchRow("Privacy mode", checked = browser.privateMode) {
+            if (!browser.leavingPrivacy) {
+                browser.togglePrivacy()
+                onDone()
+            }
         }
         LazyVerticalGrid(
             state = grid,
@@ -89,8 +95,12 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
                 ) {
                     Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            if (t.engine == "firefox") "Firefox" else "Chromium",
-                            color = th.textDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            when {
+                                t.markdown != null -> "Markdown"
+                                t.engine == "firefox" -> "Firefox"
+                                else -> "Chromium"
+                            },
+                            color = th.textDim, fontSize = 11.sp, modifier = Modifier.weight(1f),
                         )
                         IconBtn(Icons.Default.Close, "Close tab", tint = th.textDim) { browser.close(t) }
                     }
@@ -103,7 +113,7 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                         Text(t.title, color = th.text, fontSize = 14.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         Spacer(Modifier.height(2.dp))
-                        Text(if (t.internal != null) "New tab" else displayHost(t.url), color = th.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (t.internal != null) t.title else displayHost(t.url), color = th.textDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -115,7 +125,9 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
     if (confirmAll) AlertDialog(
         onDismissRequest = { confirmAll = false },
         title = { Text("Close all tabs?") },
-        text = { Text("Recently closed tabs can be reopened with the restore button at the top of this screen.") },
+        text = {
+            if (!browser.privateMode) Text("Recently closed tabs can be reopened with the restore button at the top of this screen.")
+        },
         confirmButton = { TextButton(onClick = { confirmAll = false; browser.closeAll(); onDone() }) { Text("Close all") } },
         dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
     )

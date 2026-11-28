@@ -3,9 +3,15 @@
     <cloud-backup>
         <!-- API keys are encrypted with a device-bound Keystore key; a restored copy can't be decrypted. -->
         <exclude domain="sharedpref" path="secrets.xml" />
+        <!-- Temporary WebView profiles and Tor state are local to this device. -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_TorService" />
         <exclude domain="file" path="profiles" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="secrets.xml" />
+        <!-- Temporary WebView profiles and Tor state are local to this device. -->
+        <exclude domain="root" path="app_webview" />
+        <exclude domain="root" path="app_TorService" />
     </device-transfer>
 </data-extraction-rules>

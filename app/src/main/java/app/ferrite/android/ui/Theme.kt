@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import org.json.JSONObject
 
 /** One theme from desktop Ferrite's themes.json (same ids, same colors). */
@@ -36,6 +37,29 @@ data class FTheme(
     val success: Color,
     val warning: Color,
 )
+
+/** Pull the selected theme toward the desktop privacy palette. */
+fun FTheme.privatized(): FTheme {
+    val violet = Color(0xFF1D1233)
+    val raised = Color(0xFF2C1D4A)
+    return copy(
+        dark = true,
+        frame = lerp(frame, violet, 0.85f),
+        toolbar = lerp(toolbar, raised, 0.85f),
+        tabActive = lerp(tabActive, raised, 0.8f),
+        tabHover = lerp(tabHover, raised, 0.7f),
+        omnibox = lerp(omnibox, Color(0xFF140C24), 0.85f),
+        omniboxFocus = lerp(omniboxFocus, Color(0xFF24183D), 0.85f),
+        panel = lerp(panel, violet, 0.8f),
+        card = lerp(card, raised, 0.75f),
+        border = lerp(border, Color(0xFF4A3575), 0.7f),
+        text = Color(0xFFF1ECFF),
+        textDim = Color(0xFFB4A8D2),
+        accent = Color(0xFFB392FF),
+        accentText = Color(0xFF140A26),
+        warning = Color(0xFFFFCC66),
+    )
+}
 
 fun parseColor(s: String?, fallback: Color): Color {
     if (s == null) return fallback

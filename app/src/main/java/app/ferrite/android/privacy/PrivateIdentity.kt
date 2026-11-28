@@ -18,11 +18,6 @@ class PrivateIdentity {
     val id = "private-${UUID.randomUUID()}"
     private val random = SecureRandom()
     private val seed = random.nextInt().toUInt()
-    private val phone = listOf(
-        Phone("Pixel 7", 13, 412, 915, 8),
-        Phone("Pixel 6a", 13, 393, 873, 4),
-        Phone("Pixel 8", 14, 412, 915, 8),
-    ).let { it[random.nextInt(it.size)] }
     private var profile: Profile? = null
     var profileSendsGpc = false
         private set
@@ -34,17 +29,15 @@ class PrivateIdentity {
     }
 
     fun webProfile(): String {
-        if (profile == null) {
-            val created = ProfileStore.getInstance().getOrCreateProfile(id)
-            // A detached worker must not keep making requests after the private route is removed.
-            profile = created
-            created.serviceWorkerController.serviceWorkerWebSettings.blockNetworkLoads = true
+        val created = profile ?: ProfileStore.getInstance().getOrCreateProfile(id).also { newProfile ->
+            profile = newProfile
             if (WebViewFeature.isFeatureSupported(WebViewFeature.CUSTOM_REQUEST_HEADERS)) {
-                profileSendsGpc = runCatching {
-                    created.addCustomHeader(CustomHeader("Sec-GPC", "1", setOf("*")))
-                }.isSuccess
+                profileSendsGpc = addHeader(newProfile, "Sec-GPC", "1")
+                addHeader(newProfile, "Accept-Language", ACCEPT_LANGUAGE)
             }
         }
+        // Check even when a previous attempt to configure this profile failed.
+        created.serviceWorkerController.serviceWorkerWebSettings.blockNetworkLoads = true
         return id
     }
 
@@ -69,26 +62,28 @@ class PrivateIdentity {
 
     fun userAgent(default: String): String {
         val major = Regex("""Chrome/(\d+)""").find(default)?.groupValues?.get(1) ?: return default
-        return "Mozilla/5.0 (Linux; Android ${phone.android}; ${phone.model}) AppleWebKit/537.36 " +
+        return "Mozilla/5.0 (Linux; Android 13; Pixel 6a) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
     }
 
     fun shield(context: Context): String = context.assets.open("private_shield.js")
         .bufferedReader().use { it.readText() }
         .replace("__SEED__", seed.toString())
-        .replace("__WIDTH__", phone.width.toString())
-        .replace("__HEIGHT__", phone.height.toString())
-        .replace("__MEMORY__", phone.memory.toString())
         .replace("__PARAMS__", JSONArray(TRACKING_PARAMS.toList()).toString())
 
-    private data class Phone(val model: String, val android: Int, val width: Int, val height: Int, val memory: Int)
+    private fun addHeader(profile: Profile, name: String, value: String) = runCatching {
+        profile.addCustomHeader(CustomHeader(name, value, setOf("*")))
+    }.onFailure {
+        Log.w("Ferrite", "Private WebView could not register the $name header", it)
+    }.isSuccess
 
     companion object {
+        const val ACCEPT_LANGUAGE = "en-US,en;q=0.9"
+
         fun supportsChromium(tor: Boolean): Boolean =
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+            !tor && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
                 WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) &&
-                WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA) &&
-                (!tor || WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE))
+                WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
 
         fun cleanStaleProfiles() {
             runCatching {

@@ -51,9 +51,17 @@ fun PrivatePage(browser: Browser, modifier: Modifier) {
             }.heightIn(min = 48.dp).padding(14.dp),
         )
         PrivacyFact("Temporary profiles", "Ferrite skips history and saved tabs. Bookmarks can be saved by tapping Bookmark. Downloads are unavailable.")
-        PrivacyFact("Tracking protection", "Ferrite strips common tracking parameters, sends Global Privacy Control where supported, and limits device fingerprinting.")
-        if (!browser.canUsePrivateChromium) {
-            PrivacyFact("Firefox", "This WebView can't run private Chromium tabs with the required protections.")
+        PrivacyFact("Tracking protection", "Ferrite blocks known ad and tracker requests in private pages and removes common tracking parameters.")
+        if (settings.privacyTor || browser.active?.engine == "firefox") {
+            PrivacyFact(
+                if (settings.privacyTor) "Firefox (required for Tor)" else "Firefox",
+                "Firefox uses built-in fingerprinting protection with UTC and US English, sends Global Privacy Control, and disables WebRTC.",
+            )
+        } else {
+            PrivacyFact(
+                "Chromium",
+                "WebView scripts mask common device details, show UTC and US English to pages, and hide WebRTC in page scripts. Sites can still infer screen size from layout. Requests may reveal your language or referrer.",
+            )
         }
         SwitchRow("Use Tor", "Private pages stay offline while Tor connects or if it becomes unavailable.", settings.privacyTor, browser::setTor)
         PillButton("New identity", Modifier.fillMaxWidth().heightIn(min = 44.dp), enabled = !browser.leavingPrivacy, onClick = browser::newIdentity)

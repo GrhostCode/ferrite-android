@@ -24,7 +24,7 @@ class FerriteApp : Application() {
         settings = SettingsStore(this)
         library = Library(this)
         secrets = Secrets(this)
-        Thread { AdBlock.load(this) }.start()
+        AdBlock.load(this)
         Updater.start(this) { settings.value.autoUpdate }
     }
 

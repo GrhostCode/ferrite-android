@@ -91,34 +91,48 @@ nothing here needs migrating on update. Add new keys with defaults; never rename
 ## Privacy mode
 
 - The menu and tab switcher open a separate violet private tab set. Normal tabs are parked, with Firefox
-  views unloaded while strict ETP is active and Chromium views unloaded before the app-wide Tor override.
+  views unloaded while shared Gecko privacy preferences are active and Chromium views unloaded when
+  Tor is selected.
   Firefox and WebView navigation state are kept in memory for restoration where the engines provide it.
   Filter history and title updates at the engine callback boundary. Save only parked normal tabs to
   `session.json` and leave private tabs out of the closed-tab stack. Users can explicitly save bookmarks.
   Private downloads are disabled because Android DownloadManager would create a durable record.
 - Normal Firefox uses standard protection and Total Cookie Protection. The Ferrite blocklist in both
-  engines exempts `google.com`, `youtube.com` and their subdomains for Google sign-in. Normal WebView
-  tabs, including popups, accept third-party cookies. Normal cookie jars are engine-specific and survive
-  app updates and switching engines.
+  engines exempts `google.com`, `youtube.com` and their subdomains for Google sign-in. Both Android
+  engines block the `www.facebook.com/tr` pixel by path. Blocklisted subresources return HTTP 403
+  in WebView and are canceled by the Firefox extension. Normal WebView service worker requests use
+  the same rules. The setting controls the Ferrite blocklist in normal tabs, and private tabs always
+  use it. Normal Firefox waits for blocklist extension setup on the first load when blocking is
+  enabled. The extension must be enabled in private Firefox before private navigation starts.
+  Normal WebView tabs, including popups, accept third-party cookies. Normal cookie jars are
+  engine-specific and survive app updates and switching engines.
 - Each identity uses a Gecko private context and, when supported, a named `private-*` WebView profile.
-  Private Chromium requires multi-profile, document-start scripts and browsing-data deletion. Tor also
-  requires the WebView proxy API for Chromium. Firefox is the fallback. Android WebView may refuse to
+  Tor requires Firefox for every private tab. With Tor off, private Chromium requires multi-profile,
+  document-start scripts and browsing-data deletion. Firefox is the fallback. Android WebView may refuse to
   delete an in-use profile even after views close. Wipe that profile with WebStorageCompat and delete the
-  profile at the next process start. Keep WebView profiles and Tor state out of Android backup.
-- `private_shield.js` installs at document start in private WebViews. Firefox uses private browsing
-  fingerprinting protection and built-in GPC. Chromium uses a phone UA, seeded canvas and audio changes,
-  tracking cleanup and GPC where the provider supports it. WebView cannot change its timezone or
-  enforce a native WebRTC policy. Its script hides the peer-connection APIs in documents. Firefox uses
-  a native WebRTC preference while private.
+  profile at the next process start. Private WebView service workers have network loads disabled. Keep
+  WebView profiles and Tor state out of Android backup.
+- Firefox uses native Resist Fingerprinting, strict ETP and built-in GPC in Privacy mode. GeckoView
+  preferences set UTC and US English through RFP and the requested locale, disable WebRTC and device
+  exposure APIs, and restrict cross-site referrers. GeckoView 160 handles canvas access through RFP
+  targets for prompting and blocking extraction before user input.
+- `private_shield.js` installs at document start in every matching frame of a private WebView. It
+  masks JavaScript timezone, languages, phone dimensions, hardware and GPU properties, adds
+  identity-seeded canvas and audio noise, and hides device enumeration and WebRTC in page scripts.
+  The script cannot change native WebView or worker behavior. CSS layout, legacy local-time date
+  parsing, and other platform surfaces can still expose device details. Chromium requests a fixed
+  `Accept-Language` through profile headers where supported and on explicit app loads. WebView can
+  keep a native header on a collision and has no reliable app-wide cross-site referrer policy.
+  WebView's request callback sees the first URL of a redirect chain.
 - The Tor toolbar pill shows bootstrap progress. Browser navigation waits for an established circuit
-  and confirmation that the engine routes are installed. GeckoView 160 uses `GeckoPreferenceController`
-  on the in-memory default preference branch. AndroidX WebKit 1.18.0 uses ProxyController with SOCKS5
-  and implicit bypass rules removed. Restore defaults before reopening normal tabs. Route changes and
+  and confirmation that the Firefox SOCKS route is installed. Use GeckoView 160's
+  `GeckoPreferenceController` on the in-memory default preference branch for shared privacy and Tor
+  settings. Restore the original defaults before reopening normal tabs. Route changes and
   **New identity** discard private tabs. Tor receives NEWNYM for a connected identity, subject to Tor's
   circuit timing. The daemon comes from Guardian Project's Maven repository.
 - Tor applies to private page loads and remote Markdown reads. App-level calls such as updates and
   opted-in model requests use their own connections. Android provides no OS-level network isolation
-  here, so verify HTTP egress, DNS and stopped-proxy behavior on both engines before release.
+  here, so verify Firefox HTTP egress, DNS and stopped-proxy behavior before release.
 
 ## Markdown
 

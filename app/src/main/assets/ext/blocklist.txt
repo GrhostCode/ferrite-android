@@ -327,6 +327,7 @@ zucks.net
 acuityplatform.com
 adobedtm.com
 analytics.google.com
+analytics.tiktok.com
 analytics.twitter.com
 analytics.yahoo.com
 api.amplitude.com
@@ -359,6 +360,7 @@ everesttech.net
 fullstory.com
 getclicky.com
 google-analytics.com
+googletagmanager.com
 heap-api.com
 heatmap.it
 hotjar.com

@@ -215,9 +215,13 @@ class Browser(
     private fun tabFor(page: EngineTab) = tabs.firstOrNull { it.page === page && !page.parked }
 
     private fun createPage(t: Tab, engine: String, popup: Boolean = false): EngineTab? {
+        if (privateMode && !privateReady) return null
         val privateIdentity = identity
-        val page = if (engine == "firefox") GeckoTab(activity, t.id, host, privateIdentity, popup)
-        else try {
+        val page = if (engine == "firefox" || (privateMode && !canUsePrivateChromium)) {
+            if (popup && engine != "firefox") return null
+            t.engine = "firefox"
+            GeckoTab(activity, t.id, host, privateIdentity, popup)
+        } else try {
             WebViewTab(pageContext(), t.id, host, privateIdentity)
         } catch (e: Exception) {
             if (privateIdentity == null) throw e
@@ -311,7 +315,7 @@ class Browser(
     private suspend fun restoreAfterCleanup(cleanup: Job, initialUrl: String?, markdown: Boolean) {
         cleanup.join()
         try {
-            withTimeout(15_000) { PrivacyNetwork.clear(activity) }
+            withTimeout(15_000) { PrivacyNetwork.clear() }
             PrivacyNetwork.activityCleanup = null
             restoreTabs(initialUrl, markdown)
             restoringConnection = false
@@ -636,7 +640,7 @@ class Browser(
                 withContext(NonCancellable) {
                     withTimeout(15_000) {
                         awaitProfileWipes()
-                        if (!rotate) PrivacyNetwork.clear(activity)
+                        if (!rotate) PrivacyNetwork.clear()
                     }
                 }
                 if (!wantsTor || !rotate) {
@@ -647,7 +651,7 @@ class Browser(
                 val port = daemon?.connect { torStatus = TorStatus.Connecting(it) }
                 if (rotate) daemon?.newIdentity()
                 withContext(NonCancellable) {
-                    withTimeout(15_000) { PrivacyNetwork.prepare(activity, port, canUsePrivateChromium) }
+                    withTimeout(15_000) { PrivacyNetwork.prepare(activity, port) }
                 }
                 if (daemon != null && torStatus == TorStatus.Failed) return@launch
                 torPort = port
@@ -702,7 +706,7 @@ class Browser(
                 withContext(NonCancellable) {
                     withTimeout(15_000) {
                         awaitProfileWipes()
-                        PrivacyNetwork.clear(activity)
+                        PrivacyNetwork.clear()
                     }
                 }
             } catch (e: TimeoutCancellationException) {
@@ -853,7 +857,7 @@ class Browser(
             try {
                 withTimeout(15_000) {
                     awaitProfileWipes()
-                    PrivacyNetwork.clear(activity)
+                    PrivacyNetwork.clear()
                 }
             } catch (e: Exception) {
                 android.util.Log.w("Ferrite", "Could not clear private connection during Activity teardown", e)

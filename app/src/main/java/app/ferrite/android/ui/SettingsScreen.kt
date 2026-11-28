@@ -95,7 +95,7 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
                     edit = Triple("Homepage (ferrite://newtab for the start page)", s.homepage) { u -> browser.settings.update { it.copy(homepage = u.trim().ifEmpty { "ferrite://newtab" }) } }
                 })
             }
-            item { SwitchRow("Block ads and trackers", "Ferrite's blocklist in both engines, plus Firefox's strict tracking protection", s.blockAds) { browser.applyBlockAds(it) } }
+            item { SwitchRow("Block ads and trackers", "Use Ferrite's blocklist in normal tabs. It is always on in Privacy mode.", s.blockAds) { browser.applyBlockAds(it) } }
             item { SwitchRow("Restore tabs", "Reopen your tabs when Ferrite starts", s.restoreSession) { v -> browser.settings.update { it.copy(restoreSession = v) } } }
             item { SwitchRow("Toolbar at the bottom", "Easier to reach with one hand", s.toolbarBottom) { v -> browser.settings.update { it.copy(toolbarBottom = v) } } }
             item { SwitchRow("Desktop sites", "Ask sites for their desktop version", s.desktopMode) { browser.setDesktopMode(it) } }
@@ -157,8 +157,12 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
 
             item { SectionTitle("Privacy") }
             item {
-                SwitchRow("Random private engine", "Choose Firefox or Chromium for each new private tab when both are available.", s.privacyRandomEngine) { on ->
-                    browser.settings.update { it.copy(privacyRandomEngine = on) }
+                if (s.privacyTor) {
+                    SettingRow("Private engine", "Firefox (required for Tor)")
+                } else {
+                    SwitchRow("Random private engine", "Choose Firefox or Chromium for each new private tab when both are available.", s.privacyRandomEngine) { on ->
+                        browser.settings.update { it.copy(privacyRandomEngine = on) }
+                    }
                 }
             }
             item { SwitchRow("Use Tor in Privacy mode", "Wait for Tor before private pages load.", s.privacyTor, browser::setTor) }

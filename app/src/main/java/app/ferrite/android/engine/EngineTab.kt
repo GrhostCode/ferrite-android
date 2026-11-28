@@ -2,11 +2,16 @@ package app.ferrite.android.engine
 
 import android.net.Uri
 import android.view.View
+import android.webkit.ServiceWorkerClient
+import android.webkit.ServiceWorkerController
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
+import java.io.ByteArrayInputStream
 
 data class PageState(
     val url: String = "",
@@ -105,19 +110,35 @@ const val DESKTOP_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTM
 /** Hosts of the ad/tracker blocklist (same list as desktop Ferrite). */
 object AdBlock {
     @Volatile private var hosts: Set<String> = emptySet()
+    private var workerClientInstalled = false
 
     fun load(context: android.content.Context) {
         if (hosts.isNotEmpty()) return
         hosts = runCatching {
-            context.assets.open("ext/blocklist.txt").bufferedReader().readLines()
+            context.assets.open("ext/blocklist.txt").bufferedReader().use { it.readLines() }
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
                 .toSet()
         }.getOrDefault(emptySet())
     }
 
-    fun blocked(host: String?): Boolean {
+    fun installNormalWorkerClient(enabled: () -> Boolean) {
+        if (workerClientInstalled) return
+        ServiceWorkerController.getInstance().setServiceWorkerClient(object : ServiceWorkerClient() {
+            override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? =
+                if (enabled() && blocked(request.url.host, request.url.path)) forbidden() else null
+        })
+        workerClientInstalled = true
+    }
+
+    fun forbidden() = WebResourceResponse(
+        "text/plain", "UTF-8", 403, "Forbidden",
+        mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)),
+    )
+
+    fun blocked(host: String?, path: String?): Boolean {
         var h = host?.lowercase()?.trimEnd('.') ?: return false
+        if (h == "www.facebook.com" && (path == "/tr" || path?.startsWith("/tr/") == true)) return true
         if (h == "google.com" || h.endsWith(".google.com") ||
             h == "youtube.com" || h.endsWith(".youtube.com")) return false
         while (true) {

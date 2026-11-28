@@ -3,8 +3,10 @@ package app.ferrite.android.engine
 import android.content.Context
 import android.util.Log
 import app.ferrite.android.privacy.TRACKING_PARAMS
+import app.ferrite.android.privacy.await
 import org.json.JSONObject
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.WebExtension
@@ -15,9 +17,13 @@ import org.mozilla.geckoview.WebExtension
  */
 object Gecko {
     private var runtime: GeckoRuntime? = null
+
+    /** The runtime if it was already created (never starts Gecko). */
+    fun runtimeOrNull(): GeckoRuntime? = runtime
     @Volatile var bridge: WebExtension? = null
         private set
     private val waiting = mutableListOf<(WebExtension) -> Unit>()
+    private val blockerReady = GeckoResult<Boolean>()
     private var bgPort: WebExtension.Port? = null
     private var blockAds = true
     private var dark = true
@@ -66,7 +72,10 @@ object Gecko {
         rt.settings.setFingerprintingProtectionPrivateBrowsing(true)
         if (privateProtection) setPrivateProtection(true)
         rt.webExtensionController.ensureBuiltIn("resource://android/assets/ext/", "bridge@ferrite.app").accept({ ext ->
-            if (ext == null) return@accept
+            if (ext == null) {
+                bridgeFailed("Bridge extension unavailable", null)
+                return@accept
+            }
             ext.setMessageDelegate(object : WebExtension.MessageDelegate {
                 override fun onConnect(port: WebExtension.Port) {
                     bgPort = port
@@ -77,11 +86,28 @@ object Gecko {
                 }
             }, "ferrite-bg")
             publishBridge(ext)
-            rt.webExtensionController.setAllowedInPrivateBrowsing(ext, true).accept({ updated ->
-                if (updated != null) publishBridge(updated)
-            }, { e -> Log.w("Ferrite", "could not enable the bridge in private tabs", e) })
-        }, { e -> Log.w("Ferrite", "bridge extension failed", e) })
+            if (ext.metaData.allowedInPrivateBrowsing) blockerReady.complete(true)
+            else rt.webExtensionController.setAllowedInPrivateBrowsing(ext, true).accept({ updated ->
+                if (updated?.metaData?.allowedInPrivateBrowsing == true) {
+                    publishBridge(updated)
+                    blockerReady.complete(true)
+                } else bridgeFailed("Bridge extension unavailable in private tabs", null)
+            }, { e -> bridgeFailed("Could not enable the bridge in private tabs", e) })
+        }, { e -> bridgeFailed("Bridge extension failed", e) })
         return rt
+    }
+
+    suspend fun awaitPrivateBridge() {
+        check(blockerReady.await() == true) { "Firefox tracker blocker is unavailable in private tabs" }
+    }
+
+    fun whenBlockerInitialized(action: () -> Unit) {
+        blockerReady.accept { action() }
+    }
+
+    private fun bridgeFailed(message: String, error: Throwable?) {
+        Log.w("Ferrite", message, error)
+        blockerReady.complete(false)
     }
 
     private fun publishBridge(extension: WebExtension) {

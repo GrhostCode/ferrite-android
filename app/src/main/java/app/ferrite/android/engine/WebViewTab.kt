@@ -19,6 +19,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewCompat
+import app.ferrite.android.FerriteApp
 import app.ferrite.android.privacy.PrivateIdentity
 import app.ferrite.android.privacy.stripTracking
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -64,6 +65,8 @@ class WebViewTab(
         s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         s.setGeolocationEnabled(identity == null)
         if (identity == null) {
+            val settings = (context.applicationContext as FerriteApp).settings
+            AdBlock.installNormalWorkerClient { settings.value.blockAds }
             mobileUa = s.userAgentString
             if (host.desktopMode()) applyDesktopMode(true)
             WebCookies.enable().setAcceptThirdPartyCookies(web, true)
@@ -106,8 +109,9 @@ class WebViewTab(
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                if (parked || (!request.isForMainFrame && host.blockAds() && AdBlock.blocked(request.url.host))) {
-                    return WebResourceResponse("text/plain", "utf-8", null)
+                if (parked || (!request.isForMainFrame && (identity != null || host.blockAds()) &&
+                        AdBlock.blocked(request.url.host, request.url.path))) {
+                    return AdBlock.forbidden()
                 }
                 return null
             }
@@ -248,9 +252,11 @@ class WebViewTab(
 
     override fun load(url: String) {
         update { it.copy(url = url, loading = true, progress = 0.05f) }
-        if (identity?.profileSendsGpc == false) {
-            web.loadUrl(url, mapOf("Sec-GPC" to "1"))
-        } else web.loadUrl(url)
+        if (identity == null) web.loadUrl(url)
+        else web.loadUrl(url, buildMap {
+            put("Accept-Language", PrivateIdentity.ACCEPT_LANGUAGE)
+            if (!identity.profileSendsGpc) put("Sec-GPC", "1")
+        })
     }
 
     fun save(): Bundle? = Bundle().takeIf { web.saveState(it) != null }

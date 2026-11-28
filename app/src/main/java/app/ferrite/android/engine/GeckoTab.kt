@@ -34,6 +34,8 @@ class GeckoTab(
     override val view: View get() = geckoView
     val session = GeckoSession(settings(identity == null && host.desktopMode()))
     private var destroyed = false
+    private var waitingForBlocker = identity == null
+    private var pendingLoad: (() -> Unit)? = null
     var savedState: GeckoSession.SessionState? = null
         private set
 
@@ -110,6 +112,12 @@ class GeckoTab(
         if (identity != null) geckoView.setAutofillEnabled(false)
         geckoView.setSession(session)
         Gecko.withBridge { ext -> if (!destroyed) session.webExtensionController.setMessageDelegate(ext, bridgeDelegate(), "ferrite") }
+        if (waitingForBlocker) Gecko.whenBlockerInitialized {
+            waitingForBlocker = false
+            val load = pendingLoad
+            pendingLoad = null
+            if (!parked && !destroyed) load?.invoke()
+        }
     }
 
     private fun reopen(runtime: org.mozilla.geckoview.GeckoRuntime) {
@@ -154,20 +162,31 @@ class GeckoTab(
         }
     }
 
-    override fun load(url: String) {
+    override fun load(url: String) = loadWithBlocker {
         update { it.copy(url = url, loading = true, progress = 0.05f) }
         session.loadUri(if (identity == null) url else stripTracking(url))
     }
 
-    fun restore(state: GeckoSession.SessionState, url: String) {
+    fun restore(state: GeckoSession.SessionState, url: String) = loadWithBlocker {
         update { it.copy(url = url, loading = true) }
         session.restoreState(state)
+    }
+
+    private fun loadWithBlocker(load: () -> Unit) {
+        if (waitingForBlocker && host.blockAds()) pendingLoad = load
+        else {
+            pendingLoad = null
+            load()
+        }
     }
 
     override fun back() = session.goBack()
     override fun forward() = session.goForward()
     override fun reload(hard: Boolean) = if (hard) session.reload(GeckoSession.LOAD_FLAGS_BYPASS_CACHE) else session.reload()
-    override fun stop() = session.stop()
+    override fun stop() {
+        pendingLoad = null
+        session.stop()
+    }
 
     override fun find(query: String, forward: Boolean) {
         if (query.isEmpty()) { clearFind(); return }
@@ -198,6 +217,7 @@ class GeckoTab(
 
     override fun destroy() {
         destroyed = true
+        pendingLoad = null
         portWaiters.forEach { it.cancel() }
         portWaiters.clear()
         pending.values.forEach { it.complete(AgentResult.Err("tab closed")) }

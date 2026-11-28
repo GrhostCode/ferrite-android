@@ -5,11 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
-import android.webkit.ServiceWorkerController
-import androidx.core.content.ContextCompat
-import androidx.webkit.ProxyConfig
-import androidx.webkit.ProxyController
-import androidx.webkit.WebViewFeature
 import app.ferrite.android.engine.Gecko
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,18 +30,32 @@ sealed interface TorStatus {
     data object Failed : TorStatus
 }
 
-/** Both proxy APIs are process-wide. Browsers wait for the previous Activity's cleanup. */
+/** The Gecko runtime is shared. Browsers wait for the previous Activity's cleanup. */
 object PrivacyNetwork {
     var activityCleanup: Job? = null
     private val originalPrefs = linkedMapOf<String, Any>()
-    private var webProxySet = false
-    private var normalWorkersBlocked: Boolean? = null
 
-    suspend fun prepare(context: Context, socksPort: Int?, chromium: Boolean) {
-        Gecko.runtime(context)
+    suspend fun prepare(context: Context, socksPort: Int?) {
+        val runtime = Gecko.runtime(context)
         Gecko.setPrivateProtection(true)
+        // GeckoView writes intl.accept_languages (user branch) from the runtime locales, which would
+        // override our default-branch value with the phone's languages. Ask for US English only while
+        // private; clear() hands locale control back to the system.
+        runtime.settings.setLocales(arrayOf("en-US"))
         val prefs = linkedMapOf<String, Any>(
+            // Gecko derives its fallback Accept-Language from the app locale.
+            "intl.accept_languages" to "en-US, en",
+            "intl.locale.requested" to "en-US",
+            "privacy.spoof_english" to 2,
+            "privacy.resistFingerprinting" to true,
+            "media.navigator.enabled" to false,
             "media.peerconnection.enabled" to false,
+            "dom.battery.enabled" to false,
+            "dom.netinfo.enabled" to false,
+            "network.http.referer.XOriginPolicy" to 2,
+            "webgl.enable-debug-renderer-info" to false,
+            "device.sensors.enabled" to false,
+            "dom.gamepad.enabled" to false,
             "dom.serviceWorkers.privateBrowsing.enabled" to false,
         )
         if (socksPort != null) prefs.putAll(linkedMapOf(
@@ -81,30 +90,27 @@ object PrivacyNetwork {
         }
         setPrefs(prefs)
         val after = GeckoPreferenceController.getGeckoPrefs(prefs.keys.toList()).await().orEmpty().associateBy { it.pref }
-        check(prefs.all { (key, value) -> after[key]?.value == value }) { "Gecko privacy preferences were overridden" }
-        if (socksPort != null && chromium) {
-            val normalWorkers = ServiceWorkerController.getInstance().serviceWorkerWebSettings
-            if (normalWorkersBlocked == null) normalWorkersBlocked = normalWorkers.blockNetworkLoads
-            normalWorkers.blockNetworkLoads = true
-            webProxySet = true
-            webProxy(context, socksPort)
-        }
+        val overridden = prefs.filter { (key, value) ->
+            val actual = after[key]?.value
+            if (key == "intl.accept_languages") !onlyUsEnglish(actual as? String) else actual != value
+        }.keys
+        check(overridden.isEmpty()) { "Gecko privacy preferences were overridden: $overridden" }
+        Gecko.awaitPrivateBridge()
     }
 
-    suspend fun clear(context: Context) {
-        if (webProxySet) {
-            webProxy(context, null)
-            webProxySet = false
-        }
-        normalWorkersBlocked?.let { wasBlocked ->
-            ServiceWorkerController.getInstance().serviceWorkerWebSettings.blockNetworkLoads = wasBlocked
-            normalWorkersBlocked = null
-        }
+    suspend fun clear() {
         if (originalPrefs.isNotEmpty()) {
             setPrefs(originalPrefs)
             originalPrefs.clear()
         }
         Gecko.setPrivateProtection(false)
+        Gecko.runtimeOrNull()?.settings?.setLocales(null)
+    }
+
+    /** "en-US, en" / "en-US,en" / "en-us" all count; any other language is a leak. */
+    internal fun onlyUsEnglish(v: String?): Boolean {
+        val tags = v?.split(',')?.map { it.substringBefore(';').trim().lowercase() }?.filter { it.isNotEmpty() } ?: return false
+        return tags.isNotEmpty() && tags.all { it == "en-us" || it == "en" }
     }
 
     private suspend fun setPrefs(values: Map<String, Any>) {
@@ -120,18 +126,6 @@ object PrivacyNetwork {
         }
         val results = GeckoPreferenceController.setGeckoPrefs(prefs).await().orEmpty()
         check(values.keys.all { results[it] == true }) { "Could not configure Gecko privacy preferences" }
-    }
-
-    private suspend fun webProxy(context: Context, port: Int?) = suspendCancellableCoroutine<Unit> { done ->
-        check(WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE))
-        val proxy = ProxyController.getInstance()
-        val executor = ContextCompat.getMainExecutor(context)
-        val callback = Runnable { if (done.isActive) done.resume(Unit) }
-        if (port == null) proxy.clearProxyOverride(executor, callback)
-        else proxy.setProxyOverride(
-            ProxyConfig.Builder().addProxyRule("socks5://127.0.0.1:$port").removeImplicitRules().build(),
-            executor, callback,
-        )
     }
 }
 

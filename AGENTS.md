@@ -133,6 +133,13 @@ nothing here needs migrating on update. Add new keys with defaults; never rename
   Legacy file URIs require an accessible shared-storage path. Some content providers give temporary
   grants that expire when reopening a document after app restart.
 
+### Test the release build, on ARM
+
+Release builds are shrunk by R8, which can break libraries that use JNI (tor-android crashed with
+NoSuchFieldError until it got keep rules in app/proguard-rules.pro). Before publishing, install the release
+`app-arm64-v8a-release.apk` on the emulator with `adb install --abi arm64-v8a` (the x86_64 image runs ARM through
+translation, like the user's phone) and exercise Tor, both engines and the agent.
+
 ## UI rules (the user cares a lot about these)
 
 - Nothing may overflow the screen or need sideways scrolling. Every screen must work at 320 dp wide with 130%

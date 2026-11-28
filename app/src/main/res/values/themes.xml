@@ -4,4 +4,7 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+    <!-- WebView takes prefers-color-scheme from the theme of the context it is created with. -->
+    <style name="Theme.Ferrite.PageLight" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.Ferrite.PageDark" parent="android:Theme.Material.NoActionBar" />
 </resources>

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +66,7 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
                 color = th.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                 modifier = Modifier.weight(1f).padding(start = 4.dp),
             )
+            if (browser.canReopen) IconBtn(Icons.Default.Restore, "Reopen closed tab") { browser.reopenClosed(); onDone() }
             TextButton(onClick = { confirmAll = true }) { Text("Close all", color = th.textDim, maxLines = 1) }
         }
         LazyVerticalGrid(
@@ -113,7 +115,7 @@ fun TabSwitcher(browser: Browser, onDone: () -> Unit) {
     if (confirmAll) AlertDialog(
         onDismissRequest = { confirmAll = false },
         title = { Text("Close all tabs?") },
-        text = { Text("You can reopen recently closed tabs from History.") },
+        text = { Text("Recently closed tabs can be reopened with the restore button at the top of this screen.") },
         confirmButton = { TextButton(onClick = { confirmAll = false; browser.closeAll(); onDone() }) { Text("Close all") } },
         dismissButton = { TextButton(onClick = { confirmAll = false }) { Text("Cancel") } },
     )

@@ -124,7 +124,7 @@ fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
     SideEffect {
         val window = (view.context as Activity).window
         val ctl = WindowCompat.getInsetsController(window, view)
-        app.ferrite.android.engine.Gecko.setDark(theme.dark)
+        browser.applyPageTheme(theme.dark)
         ctl.isAppearanceLightStatusBars = !theme.dark
         ctl.isAppearanceLightNavigationBars = !theme.dark
         if (browser.fullscreen) {

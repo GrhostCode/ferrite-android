@@ -134,7 +134,7 @@ class Browser(
     }
 
     private fun createPage(t: Tab, engine: String, popup: Boolean = false): EngineTab {
-        val p: EngineTab = if (engine == "firefox") GeckoTab(activity, t.id, host) else WebViewTab(activity, t.id, host)
+        val p: EngineTab = if (engine == "firefox") GeckoTab(activity, t.id, host) else WebViewTab(pageContext(), t.id, host)
         // Mirror page state changes into Compose and history titles.
         scope.launch {
             var lastTitle = ""
@@ -148,6 +148,31 @@ class Browser(
         }
         return p
     }
+
+    /** Pages match Ferrite's theme: light themes get light pages, dark themes dark ones. */
+    var darkPages = true
+    private fun pageContext(): android.content.Context =
+        android.view.ContextThemeWrapper(activity, if (darkPages) app.ferrite.android.R.style.Theme_Ferrite_PageDark else app.ferrite.android.R.style.Theme_Ferrite_PageLight)
+
+    /** Theme changed light <-> dark: recreate Chromium tabs so their pages follow (Gecko switches live). */
+    fun applyPageTheme(dark: Boolean) {
+        if (dark == darkPages) return
+        darkPages = dark
+        Gecko.setDark(dark)
+        tabs.filter { it.engine == "chromium" && it.page != null }.forEach { t ->
+            val url = t.page!!.state.value.url
+            t.page!!.destroy()
+            t.page = null
+            if (t.id == activeId && url.isNotBlank()) {
+                t.page = createPage(t, "chromium").also { it.setActive(true); it.load(url) }
+            } else if (url.isNotBlank()) {
+                t.pendingUrl = url
+            }
+        }
+        tick++
+    }
+
+    val canReopen: Boolean get() = closed.isNotEmpty()
 
     private fun insertAfter(parent: Tab?, t: Tab) {
         val i = parent?.let { tabs.indexOf(it) } ?: -1

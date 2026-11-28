@@ -24,6 +24,7 @@ import app.ferrite.android.browser.Browser
 import app.ferrite.android.browser.Platform
 import app.ferrite.android.engine.Gecko
 import app.ferrite.android.ui.BrowserScreen
+import app.ferrite.android.ui.Themes
 import app.ferrite.android.update.Updater
 import java.io.File
 
@@ -60,6 +61,8 @@ class MainActivity : ComponentActivity(), Platform {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         browser = Browser(this, app.settings, app.library, this)
+        browser.darkPages = Themes.byId(this, app.settings.value.theme).dark
+        Gecko.setDark(browser.darkPages)
         Gecko.setBlockAds(app.settings.value.blockAds)
         agent = Agent(browser) {
             val s = app.settings.value

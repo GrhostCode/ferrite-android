@@ -1,5 +1,6 @@
 package app.ferrite.android.update
 
+import android.content.pm.PackageInstaller
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +9,54 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdaterTest {
+    @Test
+    fun describesAndroidInstallFailures() {
+        val failures = listOf(
+            Triple(PackageInstaller.STATUS_FAILURE_ABORTED, "STATUS_FAILURE_ABORTED", "Android cancelled the install"),
+            Triple(PackageInstaller.STATUS_FAILURE_BLOCKED, "STATUS_FAILURE_BLOCKED", "device policy"),
+            Triple(PackageInstaller.STATUS_FAILURE_CONFLICT, "STATUS_FAILURE_CONFLICT", "different signature"),
+            Triple(PackageInstaller.STATUS_FAILURE_INCOMPATIBLE, "STATUS_FAILURE_INCOMPATIBLE", "incompatible"),
+            Triple(PackageInstaller.STATUS_FAILURE_INVALID, "STATUS_FAILURE_INVALID", "invalid"),
+            Triple(PackageInstaller.STATUS_FAILURE_STORAGE, "STATUS_FAILURE_STORAGE", "enough storage"),
+            Triple(PackageInstaller.STATUS_FAILURE_TIMEOUT, "STATUS_FAILURE_TIMEOUT", "timed out"),
+            Triple(PackageInstaller.STATUS_FAILURE, "STATUS_FAILURE", "couldn't install"),
+            Triple(99, "UNKNOWN_STATUS_99", "couldn't install"),
+        )
+        for ((status, name, explanation) in failures) {
+            val (actualName, message) = installStatus(status)
+            assertEquals(name, actualName)
+            assertTrue(message, message.contains(explanation))
+        }
+    }
+
+    @Test
+    fun persistsInstallerDiagnosticsAndRestoresRetryForTheFailedVersion() {
+        val result = InstallResult(
+            statusName = "STATUS_FAILURE_CONFLICT",
+            message = "The update conflicts with the installed app",
+            statusMessage = "INSTALL_FAILED_UPDATE_INCOMPATIBLE",
+            otherPackageName = "app.ferrite.android",
+            storagePath = "/data/app",
+            timestamp = 123_456L,
+            version = "0.2.0",
+            sessionId = 42,
+        )
+
+        val restored = InstallResult.fromJson(result.toJson())
+        assertEquals(result, restored)
+        assertEquals(UpdateState.Failed(result.message, "0.2.0"), restored.retryState("0.1.2"))
+        assertNull(restored.retryState("0.2.0"))
+        assertNull(restored.retryState("0.3.0"))
+    }
+
+    @Test
+    fun preservesMissingInstallerExtrasWithoutOfferingRetryForSuccess() {
+        val result = InstallResult("STATUS_SUCCESS", "Update installed successfully", version = "0.2.0")
+        val restored = InstallResult.fromJson(result.toJson())
+        assertEquals(result, restored)
+        assertNull(restored.retryState("0.1.2"))
+    }
+
     @Test
     fun parsesThreeNumericComponentsWithOptionalPrefix() {
         assertEquals(listOf(1, 10, 3), parseVersion("v1.10.3"))

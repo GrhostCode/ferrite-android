@@ -47,6 +47,8 @@ import app.ferrite.android.data.EngineRule
 import app.ferrite.android.data.Secrets
 import app.ferrite.android.update.UpdateState
 import app.ferrite.android.update.Updater
+import java.text.DateFormat
+import java.util.Date
 
 private data class Choice(val label: String, val value: String, val sub: String? = null)
 
@@ -55,7 +57,6 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
     val th = LocalTheme.current
     val ctx = LocalContext.current
     val s by browser.settings.state.collectAsState()
-    val upd by Updater.state.collectAsState()
     var picker by remember { mutableStateOf<Triple<String, List<Choice>, (String) -> Unit>?>(null) }
     var currentPick by remember { mutableStateOf("") }
     var edit by remember { mutableStateOf<Triple<String, String, (String) -> Unit>?>(null) }
@@ -150,28 +151,7 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
             item { Dim("Claude Code and Codex need a computer. Connecting to your own server is planned for a later version.", Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) }
 
             item { SectionTitle("Updates") }
-            item {
-                val status = when (val u = upd) {
-                    UpdateState.Idle -> "Version ${BuildConfig.VERSION_NAME}"
-                    UpdateState.Checking -> "Checking…"
-                    is UpdateState.UpToDate -> "Version ${BuildConfig.VERSION_NAME} · up to date"
-                    is UpdateState.Downloading -> "Downloading ${u.version}" + if (u.progress >= 0) " · ${(u.progress * 100).toInt()}%" else ""
-                    is UpdateState.Ready -> "Version ${u.version} is ready to install"
-                    is UpdateState.Installing -> "Installing ${u.version}…"
-                    is UpdateState.NeedsPermission -> "Allow “Install unknown apps” for Ferrite to update"
-                    is UpdateState.Failed -> "Update failed: ${u.message}"
-                }
-                SettingRow("Ferrite for Android", status)
-            }
-            item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    when (upd) {
-                        is UpdateState.Ready -> PillButton("Install now", primary = true) { Updater.install(ctx) }
-                        is UpdateState.NeedsPermission -> PillButton("Allow installs", primary = true) { Updater.openInstallPermissionSettings(ctx) }
-                        else -> PillButton("Check for updates", enabled = upd !is UpdateState.Checking && upd !is UpdateState.Downloading) { Updater.checkNow(ctx) }
-                    }
-                }
-            }
+            item { UpdateSettings(onBack) }
             item { SwitchRow("Check automatically", "Looks for new releases on GitHub every few hours", s.autoUpdate) { v -> browser.settings.update { it.copy(autoUpdate = v) } } }
             item { SwitchRow("Install automatically", "Installs downloaded updates when you leave Ferrite. Settings, tabs and keys are kept.", s.autoInstall) { v -> browser.settings.update { it.copy(autoInstall = v) } } }
 
@@ -287,6 +267,64 @@ fun SettingsScreen(browser: Browser, secrets: Secrets, onBack: () -> Unit, onThe
             },
             dismissButton = { TextButton(onClick = { ruleDialog = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun UpdateSettings(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val th = LocalTheme.current
+    val update by Updater.state.collectAsState()
+    val lastResult by Updater.lastInstallResult.collectAsState()
+    fun openReleases() {
+        // The ACTION_VIEW can open a tab in this activity when Ferrite is the default browser.
+        if (Updater.openReleasesPage(ctx)) onBack()
+    }
+    val status = when (val current = update) {
+        UpdateState.Idle -> "Version ${BuildConfig.VERSION_NAME}"
+        UpdateState.Checking -> "Checking…"
+        is UpdateState.UpToDate -> "Version ${current.version} · up to date"
+        is UpdateState.Downloading -> "Downloading ${current.version}" +
+            if (current.progress >= 0) " · ${(current.progress * 100).toInt()}%" else ""
+        is UpdateState.Ready -> "Version ${current.version} is ready to install"
+        is UpdateState.Installing -> "Installing ${current.version}…"
+        is UpdateState.WaitingForConfirmation -> "Waiting for Android to confirm the ${current.version} update…"
+        is UpdateState.NeedsPermission -> "Allow “Install unknown apps” for Ferrite to update"
+        is UpdateState.Failed -> if (lastResult?.message == current.message) "Version ${BuildConfig.VERSION_NAME}" else current.message
+    }
+    SettingRow("Ferrite for Android", status)
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        lastResult?.let { result ->
+            val date = remember(result.timestamp) { DateFormat.getDateTimeInstance().format(Date(result.timestamp)) }
+            Dim("Last attempt: ${result.message}")
+            Dim("$date · ${result.statusName}")
+            result.statusMessage?.takeIf { it.isNotBlank() }?.let { Dim(it) }
+            result.otherPackageName?.let { Dim("Other package: $it") }
+            result.storagePath?.let { Dim("Storage path: $it") }
+        }
+
+        val button = Modifier.heightIn(min = 44.dp)
+        when (update) {
+            is UpdateState.Ready -> PillButton("Install now", button, primary = true) { Updater.install(ctx) }
+            is UpdateState.NeedsPermission -> PillButton("Allow installs", button, primary = true) { Updater.openInstallPermissionSettings(ctx) }
+            is UpdateState.Failed -> {
+                PillButton("Retry", button, primary = true) { Updater.install(ctx) }
+                PillButton("Download from GitHub", button, onClick = ::openReleases)
+            }
+            is UpdateState.Installing, is UpdateState.WaitingForConfirmation -> Unit
+            else -> PillButton("Check for updates", button, enabled = update !is UpdateState.Checking && update !is UpdateState.Downloading) {
+                Updater.checkNow(ctx)
+            }
+        }
+
+        TextButton(onClick = ::openReleases, modifier = button) {
+            Text("Open releases page", color = th.accent, fontSize = 13.sp)
+        }
+        Dim("Installing the release APK over Ferrite keeps your data.")
     }
 }
 

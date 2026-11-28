@@ -81,6 +81,13 @@ Shared with desktop (copy over when desktop changes them): `assets/themes.json`,
 App updates keep `filesDir`, SharedPreferences and Keystore keys (same package + same signing key), so
 nothing here needs migrating on update. Add new keys with defaults; never rename existing ones.
 
+## Updater
+
+- PackageInstaller confirmation stays pending until Android returns a final result. If Ferrite resumes
+  without a result for two minutes, offer a retry using the verified APK in the update cache.
+- The `updater` preferences retain the last install result and its Android diagnostics. Settings shows
+  the result and links to the GitHub release. Use `adb logcat -s FerriteUpdater` for every status broadcast.
+
 ## Privacy mode
 
 - The menu and tab switcher open a separate violet private tab set. Normal tabs are parked, with Firefox

@@ -35,10 +35,12 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
@@ -632,23 +634,35 @@ private fun UpdateBanner(modifier: Modifier) {
     val ctx = LocalContext.current
     val st by Updater.state.collectAsState()
     var hidden by remember(st) { mutableStateOf(false) }
-    val show = !hidden && (st is UpdateState.Ready || st is UpdateState.NeedsPermission)
-    AnimatedVisibility(show, modifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing), enter = fadeIn() + slideInVertically(), exit = fadeOut() + slideOutVertically()) {
-        Row(
-            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().then(cardModifier()).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val message = when (val update = st) {
+        is UpdateState.Ready -> "Ferrite ${update.version} is ready"
+        is UpdateState.NeedsPermission -> "Allow Ferrite to install its updates"
+        is UpdateState.WaitingForConfirmation -> "Waiting for Android to confirm the update…"
+        is UpdateState.Failed -> update.message
+        else -> null
+    }
+    AnimatedVisibility(!hidden && message != null, modifier = modifier.windowInsetsPadding(WindowInsets.safeDrawing), enter = fadeIn() + slideInVertically(), exit = fadeOut() + slideOutVertically()) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().then(cardModifier())
+                .verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val text = when (val s = st) {
-                is UpdateState.Ready -> "Ferrite ${s.version} is ready"
-                is UpdateState.NeedsPermission -> "Allow Ferrite to install its updates"
-                else -> ""
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(message.orEmpty(), color = th.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                IconBtn(Icons.Default.Close, "Later") { hidden = true }
             }
-            Text(text, color = th.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            PillButton(if (st is UpdateState.NeedsPermission) "Allow" else "Update", primary = true) {
-                if (st is UpdateState.NeedsPermission) Updater.openInstallPermissionSettings(ctx) else Updater.install(ctx)
+            val button = Modifier.heightIn(min = 44.dp)
+            when (st) {
+                is UpdateState.Ready -> PillButton("Update", button, primary = true) { Updater.install(ctx) }
+                is UpdateState.NeedsPermission -> PillButton("Allow", button, primary = true) { Updater.openInstallPermissionSettings(ctx) }
+                is UpdateState.Failed -> {
+                    PillButton("Retry", button, primary = true) { Updater.install(ctx) }
+                    PillButton("Download from GitHub", button) {
+                        if (Updater.openReleasesPage(ctx)) hidden = true
+                    }
+                }
+                else -> Unit
             }
-            IconBtn(Icons.Default.Close, "Later") { hidden = true }
         }
     }
 }

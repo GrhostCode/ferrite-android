@@ -177,7 +177,8 @@ fun BrowserScreen(browser: Browser, agent: Agent, secrets: Secrets) {
             )
 
             PageDialogs(browser)
-            UpdateBanner(Modifier.align(if (settings.toolbarBottom) Alignment.TopCenter else Alignment.BottomCenter))
+            // Only over the browser itself; other screens have their title bar at the top (Settings shows update status inline).
+            if (screen == Screen.Browser && !menu) UpdateBanner(Modifier.align(if (settings.toolbarBottom) Alignment.TopCenter else Alignment.BottomCenter))
         }
     }
 }

@@ -86,6 +86,14 @@ class MainActivity : ComponentActivity(), Platform {
         else -> null
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Back from the "Install unknown apps" screen with permission granted: carry on installing.
+        if (Updater.state.value is app.ferrite.android.update.UpdateState.NeedsPermission && packageManager.canRequestPackageInstalls()) {
+            Updater.install(this)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         browser.saveSessionNow()
